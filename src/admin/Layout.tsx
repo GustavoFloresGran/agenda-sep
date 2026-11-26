@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import { manterAgenda, verificarPrazos } from '../actions'
 import { entrar, restaurarDadosDeExemplo, useStore, useUsuario } from '../store'
+import { SimboloG } from '../ui'
 import { hoje } from '../util'
 
 export default function AdminLayout() {
@@ -37,7 +38,9 @@ export default function AdminLayout() {
     <div className="app">
       <aside className="side">
         <div className="brand">
-          <div className="brand-mark">SEP</div>
+          <div className="brand-mark">
+            <SimboloG />
+          </div>
           <div>
             <b>Agenda SEP</b>
             <span className="small muted">Serviço-Escola de Psicologia</span>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { entrar, useStore } from '../store'
+import { TopoPublico } from '../ui'
 
 export default function Inicio() {
   const s = useStore()
@@ -24,13 +25,11 @@ export default function Inicio() {
   return (
     <div className="public">
       <div className="public-inner">
-        <header className="row" style={{ gap: 12 }}>
-          <div className="brand-mark" aria-hidden="true">
-            SEP
-          </div>
+        <header className="stack" style={{ gap: 18 }}>
+          <TopoPublico />
           <div>
-            <h1>Serviço-Escola de Psicologia</h1>
-            <p className="muted">Gran Centro Universitário · Rua Luiz Parigot de Souza, 961, Portão, Curitiba</p>
+            <h1>Atendimento psicológico gratuito para a comunidade</h1>
+            <p className="muted">Rua Luiz Parigot de Souza, 961, Portão, Curitiba · segunda a sexta, das 17h às 21h</p>
           </div>
         </header>
 

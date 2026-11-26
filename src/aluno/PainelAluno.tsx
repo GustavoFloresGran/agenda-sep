@@ -4,7 +4,7 @@ import { AlunoForm } from '../admin/Equipe'
 import { nomeAb, nomeSala, nomeSup } from '../lookup'
 import { contagemFaltas, faltasDoAluno, pacientesDoAluno } from '../rules'
 import { entrar, useStore, useUsuario } from '../store'
-import { Avatar, Badge, StatusPaciente, StatusSessao } from '../ui'
+import { Avatar, Badge, LogoGran, StatusPaciente, StatusSessao } from '../ui'
 import { fmtData, hoje, idade, slotLabel } from '../util'
 
 export default function PainelAluno() {
@@ -24,8 +24,8 @@ export default function PainelAluno() {
     <div className="public">
       <div className="public-inner" style={{ maxWidth: 960 }}>
         <header className="row">
-          <div className="brand-mark">SEP</div>
-          <div>
+          <LogoGran />
+          <div style={{ paddingLeft: 14, borderLeft: '2px solid var(--brand-2)' }}>
             <h1>Olá, {a.nome.split(' ')[0]}</h1>
             <p className="muted small">
               {a.periodo}º período · {nomeAb(s, a.abordagemId)} · supervisão de {nomeSup(s, a.supervisorId)}

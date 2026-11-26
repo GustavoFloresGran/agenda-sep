@@ -2,7 +2,7 @@ import { useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { inscreverPaciente, type DadosInscricao } from '../actions'
 import { useStore } from '../store'
-import { Chips, Field, SlotGrid } from '../ui'
+import { Chips, Field, SlotGrid, TopoPublico } from '../ui'
 import { FAIXAS_RENDA, GENEROS, ehMenor, slotCurto, soDigitos } from '../util'
 
 type SimNao = '' | 'sim' | 'nao'
@@ -126,6 +126,7 @@ export default function Agendar() {
     return (
       <div className="public">
         <div className="public-inner">
+          <TopoPublico />
           <div className="card stack">
             <span className="eyebrow">Inscrição recebida</span>
             <h1>Obrigado, {f.nome.split(' ')[0]}. Você entrou na fila de atendimento.</h1>
@@ -152,8 +153,9 @@ export default function Agendar() {
     <div className="public">
       <div className="public-inner">
         <header className="stack" style={{ gap: 8 }}>
-          <Link to="/" className="eyebrow" style={{ textDecoration: 'none' }}>
-            ← Serviço-Escola de Psicologia · Gran
+          <TopoPublico />
+          <Link to="/" className="small" style={{ textDecoration: 'none', marginTop: 6 }}>
+            ← Voltar ao início
           </Link>
           <h1>Inscrição para atendimento psicológico</h1>
           <p className="muted">
