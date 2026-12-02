@@ -1,9 +1,9 @@
-import { useState, type ChangeEvent } from 'react'
+import { useEffect, useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { inscreverPaciente, type DadosInscricao } from '../actions'
 import { useStore } from '../store'
 import { Chips, Field, SlotGrid, TopoPublico } from '../ui'
-import { FAIXAS_RENDA, GENEROS, ehMenor, slotCurto, soDigitos } from '../util'
+import { FAIXAS_RENDA, GENEROS, ehMenor, linkFormulario, slotCurto, soDigitos } from '../util'
 
 type SimNao = '' | 'sim' | 'nao'
 const vazio = {
@@ -41,7 +41,31 @@ function reduzirFoto(file: File): Promise<string> {
 
 const PASSOS = ['Horários', 'Seus dados', 'Saúde e motivo', 'Revisão']
 
+/** Com o Google Forms configurado, a inscrição é só por ele: este endereço redireciona. */
 export default function Agendar() {
+  const s = useStore()
+  const link = linkFormulario(s.config)
+  useEffect(() => {
+    if (link) window.location.replace(link)
+  }, [link])
+  if (link)
+    return (
+      <div className="public">
+        <div className="public-inner">
+          <TopoPublico />
+          <div className="card stack">
+            <h1>Abrindo o formulário de inscrição…</h1>
+            <p>
+              Se não abrir sozinho, <a href={link}>clique aqui para fazer a inscrição</a>.
+            </p>
+          </div>
+        </div>
+      </div>
+    )
+  return <FormularioInterno />
+}
+
+function FormularioInterno() {
   const s = useStore()
   const [passo, setPasso] = useState(0)
   const [disp, setDisp] = useState<string[]>([])
