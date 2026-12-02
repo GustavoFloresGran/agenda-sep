@@ -250,8 +250,8 @@ function pedirCodigo(json) {
     return generica;
   }
   cache.put(chaveLim, String(pedidos + 1), 3600);
-  var u = usuarioPorEmail_(email);
-  if (!u || u.papel !== 'aluno') {
+  var u = usuarioPorEmail_(email, true);
+  if (!u) {
     registrarAcesso_(email, 'Pedido de código negado', 'e-mail sem acesso de aluno');
     return generica; // não revela quais e-mails estão cadastrados
   }
@@ -339,15 +339,24 @@ function quemEsta_(token) {
   // Vazio quando o Google não revela a conta (ex.: conta de outra organização) e não há sessão.
   if (!email) throw new Error('SEM_IDENTIDADE');
   var dono = via === 'google' && email === String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
-  var u = usuarioPorEmail_(email);
-  if (via === 'codigo' && u && u.papel !== 'aluno') u = null;
+  // Pelo login por código só vale o acesso de Aluno (mesmo se o e-mail tiver outro acesso também).
+  var u = usuarioPorEmail_(email, via === 'codigo');
   return { email: email, dono: dono, usuario: u, via: via };
 }
 
-function usuarioPorEmail_(email) {
-  return ler_('usuarios').filter(function (x) {
-    return String(x.email || '').toLowerCase() === email && x.ativo !== false;
-  })[0] || null;
+function usuarioPorEmail_(email, soAluno) {
+  var lista = ler_('usuarios').filter(function (x) {
+    return String(x.email || '').toLowerCase() === email && x.ativo !== false && (!soAluno || x.papel === 'aluno');
+  });
+  // Se houver mais de um acesso para o mesmo e-mail, vale o de maior permissão.
+  var ordem = { secretaria: 0, leitura: 1, aluno: 2 };
+  var pos = function (x) { return x.papel in ordem ? ordem[x.papel] : 9; };
+  lista.sort(function (a, b) { return pos(a) - pos(b); });
+  if (!lista.length) return null;
+  var u = lista[0];
+  // Acesso de aluno sem cadastro de aluno correspondente não vale.
+  if (u.papel === 'aluno' && !ler_('alunos').some(function (a) { return a.id === u.alunoId; })) return null;
+  return u;
 }
 
 function exigirSecretaria_(token) {

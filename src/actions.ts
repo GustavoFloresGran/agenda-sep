@@ -414,8 +414,13 @@ export function salvarPaciente(id: string, patch: Partial<Paciente>) {
 export function salvarAluno(a: Partial<Aluno> & { id?: string }) {
   alterar((s) => {
     if (a.id && s.alunos.some((x) => x.id === a.id)) {
-      Object.assign(alu(s, a.id), a)
-      registrarLog(s, 'Editou cadastro de aluno', a.nome ?? alu(s, a.id).nome)
+      const al = alu(s, a.id)
+      Object.assign(al, a)
+      // O acesso do aluno acompanha o cadastro: e-mail e nome iguais aos do cadastro.
+      const acesso = s.usuarios.find((u) => u.papel === 'aluno' && u.alunoId === al.id)
+      if (acesso) Object.assign(acesso, { email: al.email, nome: al.nome })
+      else s.usuarios.push({ id: uid(), nome: al.nome, email: al.email, papel: 'aluno', alunoId: al.id, ativo: true })
+      registrarLog(s, 'Editou cadastro de aluno', al.nome)
     } else {
       const novo: Aluno = {
         id: uid(),
