@@ -30,15 +30,29 @@ Use, de preferência, a conta institucional do SEP (não uma conta pessoal), por
 - **Formulário:** responda o Forms e vá em **Importar inscrições**. As respostas são lidas direto da planilha. Ao colocar na fila, elas são apagadas da planilha e do próprio Forms.
 - **Registro:** cada abertura e gravação aparece na aba `acessos` da planilha-banco, com o e-mail de quem fez.
 
-## Domínios (`@gran.com` × `@faculdadegran.edu.br`)
+## Dois links: equipe e alunos
 
-Se os dois domínios forem da **mesma organização** no Google Workspace, tudo funciona como acima.
+Os e-mails dos alunos (`@faculdadegran.edu.br`) são de outra organização do Google, que não informa ao script qual conta está acessando. Por isso há duas implantações **do mesmo projeto**:
 
-Se forem **organizações separadas**, o aluno verá: "O Google não informou ao sistema qual conta está acessando". Isso é uma proteção do Google, e há duas saídas: (a) o TI coloca os dois domínios na mesma organização ou (b) montamos uma página separada para o aluno, que confirma a identidade de outro jeito. O primeiro teste com uma conta de aluno responde essa dúvida.
+| Link | Quem pode acessar | Como a pessoa entra |
+|---|---|---|
+| Equipe | Qualquer pessoa em GRAN | Conta Google `@gran.com` (automático) |
+| Alunos | Qualquer pessoa | Digita o e-mail institucional e recebe um código de 6 dígitos, enviado pela conta que implantou |
+
+Regras do login por código:
+- Só funciona para usuários cadastrados com perfil **Aluno** e liberados. Secretária e somente leitura entram só pelo link da equipe.
+- A tela responde sempre a mesma coisa, sem revelar se o e-mail está cadastrado.
+- O código vale 10 minutos e aceita 5 tentativas. São no máximo 4 pedidos por hora para cada e-mail.
+- A sessão dura até 6 horas ou até o aluno clicar em Sair. Fechar a aba também encerra a sessão.
+- Pedidos, códigos errados e entradas ficam na aba `acessos`.
+
+Para o link dos alunos, use o endereço **sem** `/a/macros/gran.com/`, ou seja, `https://script.google.com/macros/s/<ID>/exec`. Esse formato evita o erro de "redirecionamento em excesso".
 
 ## Atualizar o painel
 
 Mudanças no GitHub **não** chegam sozinhas à equipe. Depois de conferir a nova versão no site de testes, execute a função **aprovarVersaoDoPainel** no editor. Isso impede que uma alteração indevida no repositório chegue ao painel com dados reais.
+
+Quando o `Code.gs` mudar, cole o arquivo novo no editor e salve. Depois, em **Implantar → Gerenciar implantações**, edite **cada** implantação (equipe e alunos) e escolha **Versão: Nova versão**. As implantações ficam presas à versão em que foram criadas.
 
 ## Google Sites (portal da equipe)
 

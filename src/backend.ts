@@ -16,12 +16,32 @@ declare global {
 
 export const noServidor = typeof window !== 'undefined' && !!window.google?.script?.run
 
-/** Chama uma função do Code.gs. Argumentos e resposta trafegam como texto JSON. */
+// Sessão do login por código (alunos de outra organização do Google). Dura só enquanto a aba
+// estiver aberta; quem entra com a conta Google da organização não usa.
+const CHAVE_SESSAO = 'sep-agenda:sessao'
+let sessao: string | null = (() => {
+  try {
+    return sessionStorage.getItem(CHAVE_SESSAO)
+  } catch {
+    return null
+  }
+})()
+export const temSessaoPorCodigo = () => !!sessao
+export function definirSessao(t: string | null) {
+  sessao = t
+  try {
+    if (t) sessionStorage.setItem(CHAVE_SESSAO, t)
+    else sessionStorage.removeItem(CHAVE_SESSAO)
+  } catch {
+    /* sem sessionStorage: a sessão fica só em memória */
+  }
+}
+
+/** Chama uma função do Code.gs. Vai como texto JSON {t: sessão, d: dados}; a resposta também é JSON. */
 export function chamar<T>(fn: string, arg?: unknown): Promise<T> {
   return new Promise((ok, erro) => {
     const r = window.google!.script!.run!.withSuccessHandler((x) => ok((typeof x === 'string' ? JSON.parse(x) : x) as T)).withFailureHandler(erro)
-    const f = r[fn] as (this: Runner, a?: string) => void
-    if (arg === undefined) f.call(r)
-    else f.call(r, JSON.stringify(arg))
+    const f = r[fn] as (this: Runner, a: string) => void
+    f.call(r, JSON.stringify({ t: sessao, d: arg }))
   })
 }

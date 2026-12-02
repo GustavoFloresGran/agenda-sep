@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { chamar, noServidor } from './backend'
+import { chamar, definirSessao, noServidor, temSessaoPorCodigo } from './backend'
 import type { State, Usuario } from './types'
 import { criarDadosIniciais } from './seed'
 import { agoraISO, uid } from './util'
@@ -56,6 +56,7 @@ export type Conexao =
   | { tipo: 'ok'; pendentes: number }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
+  | { tipo: 'login'; aviso?: string }
   | { tipo: 'erro'; mensagem: string }
 let conexao: Conexao = noServidor ? { tipo: 'carregando' } : { tipo: 'local' }
 const setConexao = (c: Conexao) => {
@@ -86,7 +87,31 @@ export async function conectar() {
       setConexao({ tipo: 'ok', pendentes: r.pendentes })
     } else setConexao(r)
   } catch (e) {
-    setConexao({ tipo: 'erro', mensagem: mensagemErro(e) })
+    if (String(e instanceof Error ? e.message : e).includes('SEM_IDENTIDADE')) {
+      // Conta de outra organização (ou sem login): entra por código enviado ao e-mail.
+      const expirou = temSessaoPorCodigo()
+      definirSessao(null)
+      setConexao({ tipo: 'login', aviso: expirou ? 'Sua sessão expirou. Entre de novo.' : undefined })
+    } else setConexao({ tipo: 'erro', mensagem: mensagemErro(e) })
+  }
+}
+
+export async function pedirCodigo(email: string) {
+  await chamar('pedirCodigo', { email })
+}
+export async function confirmarCodigo(email: string, codigo: string) {
+  const r = await chamar<{ token: string }>('confirmarCodigo', { email, codigo })
+  definirSessao(r.token)
+  await conectar()
+}
+export async function sairDaSessao() {
+  try {
+    await chamar('sair')
+  } finally {
+    definirSessao(null)
+    usuario = null
+    state = estadoVazio()
+    setConexao({ tipo: 'login' })
   }
 }
 

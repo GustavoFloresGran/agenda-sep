@@ -3,8 +3,8 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { AlunoForm } from '../admin/Equipe'
 import { nomeAb, nomeSala, nomeSup } from '../lookup'
 import { contagemFaltas, faltasDoAluno, pacientesDoAluno } from '../rules'
-import { noServidor } from '../backend'
-import { entrar, useStore, useUsuario } from '../store'
+import { noServidor, temSessaoPorCodigo } from '../backend'
+import { entrar, sairDaSessao, useStore, useUsuario } from '../store'
 import { Avatar, Badge, LogoGran, StatusPaciente, StatusSessao } from '../ui'
 import { fmtData, hoje, idade, slotLabel } from '../util'
 
@@ -35,6 +35,11 @@ export default function PainelAluno() {
           <span className="spacer" />
           {!noServidor && (
             <button className="btn" onClick={() => (entrar(null), nav('/'))}>
+              Sair
+            </button>
+          )}
+          {noServidor && temSessaoPorCodigo() && (
+            <button className="btn" onClick={() => sairDaSessao()}>
               Sair
             </button>
           )}

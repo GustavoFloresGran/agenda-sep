@@ -105,8 +105,13 @@ function doGet() {
 // API chamada pelo painel (google.script.run). Entradas e saídas em texto JSON.
 // =====================================================================
 
-function carregar() {
-  var q = quemEsta_();
+// Toda chamada chega como {t: sessão do login por código (ou vazio), d: dados}.
+function env_(json) {
+  try { return JSON.parse(json || '{}'); } catch (e) { return {}; }
+}
+
+function carregar(json) {
+  var q = quemEsta_(env_(json).t);
   if (!ler_('usuarios').length) return JSON.stringify({ tipo: 'vazio', dono: q.dono, email: q.email });
   if (!q.usuario) {
     registrarAcesso_(q.email, 'Acesso negado', '');
@@ -122,10 +127,11 @@ function carregar() {
 
 /** Primeiro uso: grava o estado inicial (dados fictícios). Só o dono do script, e só com o banco vazio. */
 function inicializar(json) {
-  var q = quemEsta_();
+  var e = env_(json);
+  var q = quemEsta_(e.t);
   if (!q.dono) throw new Error('Só o dono do sistema pode inicializar o banco.');
   if (ler_('usuarios').length) throw new Error('O banco já foi inicializado.');
-  var st = JSON.parse(json);
+  var st = e.d;
   var sec = st.usuarios.filter(function (x) { return x.papel === 'secretaria'; })[0];
   if (sec) sec.email = q.email;
   comTrava_(function () {
@@ -137,9 +143,10 @@ function inicializar(json) {
 }
 
 function salvar(json) {
-  var q = quemEsta_();
+  var e = env_(json);
+  var q = quemEsta_(e.t);
   if (!q.usuario) throw new Error('SEM_ACESSO');
-  var d = JSON.parse(json);
+  var d = e.d || {};
   var cols = d.colecoes || {};
   if (q.usuario.papel === 'secretaria') {
     comTrava_(function () {
@@ -170,8 +177,8 @@ function salvar(json) {
 }
 
 /** Respostas do formulário ainda não importadas (cabeçalho + linhas, como aparecem na planilha). */
-function respostasNovas() {
-  exigirSecretaria_();
+function respostasNovas(json) {
+  exigirSecretaria_(env_(json).t);
   var sh = abaRespostas_();
   if (sh.getLastRow() < 1) return JSON.stringify([]);
   return JSON.stringify(sh.getDataRange().getDisplayValues());
@@ -179,9 +186,10 @@ function respostasNovas() {
 
 /** Apaga da planilha de respostas e do próprio formulário o que já entrou no banco. */
 function removerRespostas(json) {
-  var q = exigirSecretaria_();
+  var e = env_(json);
+  var q = exigirSecretaria_(e.t);
   var ids = {};
-  JSON.parse(json).forEach(function (id) { ids[id] = true; });
+  (e.d || []).forEach(function (id) { ids[id] = true; });
   var sh = abaRespostas_();
   var v = sh.getDataRange().getDisplayValues();
   var cab = v[0];
@@ -216,6 +224,82 @@ function removerRespostas(json) {
 }
 
 // =====================================================================
+// Login por código (alunos com e-mail de outra organização do Google)
+// =====================================================================
+
+var CODIGO_MINUTOS = 10;
+var CODIGO_TENTATIVAS = 5;
+var PEDIDOS_POR_HORA = 4;
+var SESSAO_HORAS = 6; // máximo do cache do Apps Script
+
+function hash_(t) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, t, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+
+/** Envia um código de 6 dígitos ao e-mail, se for de um aluno liberado. A resposta é sempre a mesma. */
+function pedirCodigo(json) {
+  var email = String((env_(json).d || {}).email || '').trim().toLowerCase();
+  var cache = CacheService.getScriptCache();
+  var generica = JSON.stringify({ ok: true });
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return generica;
+  var chaveLim = 'lim:' + email;
+  var pedidos = Number(cache.get(chaveLim) || 0);
+  if (pedidos >= PEDIDOS_POR_HORA) {
+    registrarAcesso_(email, 'Código bloqueado (muitos pedidos)', '');
+    return generica;
+  }
+  cache.put(chaveLim, String(pedidos + 1), 3600);
+  var u = usuarioPorEmail_(email);
+  if (!u || u.papel !== 'aluno') {
+    registrarAcesso_(email, 'Pedido de código negado', 'e-mail sem acesso de aluno');
+    return generica; // não revela quais e-mails estão cadastrados
+  }
+  var digitos = hash_(Utilities.getUuid() + Utilities.getUuid()).replace(/\D/g, '');
+  var codigo = (digitos + '000000').slice(0, 6);
+  cache.put('cod:' + email, JSON.stringify({ h: hash_(email + ':' + codigo), n: 0 }), CODIGO_MINUTOS * 60);
+  MailApp.sendEmail(email, 'SEP: seu código de acesso ' + codigo,
+    'Seu código de acesso ao painel do Serviço-Escola de Psicologia é:\n\n' + codigo + '\n\n' +
+    'Ele vale por ' + CODIGO_MINUTOS + ' minutos. Se não foi você que pediu, ignore este e-mail.\n\n' +
+    'Mensagem automática do Agenda SEP.');
+  registrarAcesso_(email, 'Código enviado', '');
+  return generica;
+}
+
+/** Confere o código e cria a sessão do aluno. */
+function confirmarCodigo(json) {
+  var d = env_(json).d || {};
+  var email = String(d.email || '').trim().toLowerCase();
+  var codigo = String(d.codigo || '').replace(/\D/g, '');
+  var cache = CacheService.getScriptCache();
+  var salvo = cache.get('cod:' + email);
+  if (!salvo) throw new Error('Código expirado ou inexistente. Peça um novo código.');
+  salvo = JSON.parse(salvo);
+  salvo.n++;
+  if (salvo.h !== hash_(email + ':' + codigo)) {
+    if (salvo.n >= CODIGO_TENTATIVAS) {
+      cache.remove('cod:' + email);
+      registrarAcesso_(email, 'Código bloqueado (tentativas)', '');
+      throw new Error('Muitas tentativas. Peça um novo código.');
+    }
+    cache.put('cod:' + email, JSON.stringify(salvo), CODIGO_MINUTOS * 60);
+    registrarAcesso_(email, 'Código incorreto', 'tentativa ' + salvo.n);
+    throw new Error('Código incorreto.');
+  }
+  cache.remove('cod:' + email);
+  var token = hash_(Utilities.getUuid() + Utilities.getUuid() + email);
+  cache.put('ses:' + token, email, SESSAO_HORAS * 3600);
+  registrarAcesso_(email, 'Entrou por código', '');
+  return JSON.stringify({ token: token });
+}
+
+function sair(json) {
+  var t = env_(json).t;
+  if (t) CacheService.getScriptCache().remove('ses:' + t);
+  return JSON.stringify({ ok: true });
+}
+
+// =====================================================================
 // Gatilho do formulário
 // =====================================================================
 
@@ -239,19 +323,35 @@ function aoReceberInscricao(e) {
 // Identidade e permissões
 // =====================================================================
 
-function quemEsta_() {
+/**
+ * Quem está acessando. Duas formas:
+ *  - conta Google da organização (equipe): o Google informa o e-mail;
+ *  - login por código (alunos de outra organização): sessão criada por confirmarCodigo.
+ * Pelo login por código só entram usuários com perfil Aluno.
+ */
+function quemEsta_(token) {
   var email = String(Session.getActiveUser().getEmail() || '').toLowerCase();
-  // Vazio quando o Google não revela a conta (ex.: conta de outra organização).
+  var via = 'google';
+  if (!email && token) {
+    email = String(CacheService.getScriptCache().get('ses:' + token) || '');
+    via = 'codigo';
+  }
+  // Vazio quando o Google não revela a conta (ex.: conta de outra organização) e não há sessão.
   if (!email) throw new Error('SEM_IDENTIDADE');
-  var dono = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
-  var u = ler_('usuarios').filter(function (x) {
-    return String(x.email || '').toLowerCase() === email && x.ativo !== false;
-  })[0] || null;
-  return { email: email, dono: email === dono, usuario: u };
+  var dono = via === 'google' && email === String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  var u = usuarioPorEmail_(email);
+  if (via === 'codigo' && u && u.papel !== 'aluno') u = null;
+  return { email: email, dono: dono, usuario: u, via: via };
 }
 
-function exigirSecretaria_() {
-  var q = quemEsta_();
+function usuarioPorEmail_(email) {
+  return ler_('usuarios').filter(function (x) {
+    return String(x.email || '').toLowerCase() === email && x.ativo !== false;
+  })[0] || null;
+}
+
+function exigirSecretaria_(token) {
+  var q = quemEsta_(token);
   if (!q.usuario || q.usuario.papel !== 'secretaria') throw new Error('Apenas a Secretária pode fazer isso.');
   return q;
 }
