@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "build:single": "tsc -b && vite build --mode single"
+    "build:single": "tsc -b && vite build --mode single",
+    "build:gas": "tsc -b && vite build --mode gas"
   },
   "dependencies": {
     "react": "^18.3.1",

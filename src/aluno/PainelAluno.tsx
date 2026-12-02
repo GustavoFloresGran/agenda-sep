@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { AlunoForm } from '../admin/Equipe'
 import { nomeAb, nomeSala, nomeSup } from '../lookup'
 import { contagemFaltas, faltasDoAluno, pacientesDoAluno } from '../rules'
+import { noServidor } from '../backend'
 import { entrar, useStore, useUsuario } from '../store'
 import { Avatar, Badge, LogoGran, StatusPaciente, StatusSessao } from '../ui'
 import { fmtData, hoje, idade, slotLabel } from '../util'
@@ -32,12 +33,14 @@ export default function PainelAluno() {
             </p>
           </div>
           <span className="spacer" />
-          <button className="btn" onClick={() => (entrar(null), nav('/'))}>
-            Sair
-          </button>
+          {!noServidor && (
+            <button className="btn" onClick={() => (entrar(null), nav('/'))}>
+              Sair
+            </button>
+          )}
         </header>
         <div className="demo-bar">
-          <b>Versão de testes</b> com dados fictícios.
+          {noServidor ? <b>Painel do estagiário (prova de conceito)</b> : <><b>Versão de testes</b> com dados fictícios.</>}
         </div>
         {a.status === 'desabilitado' && <p className="aviso crit">Seu cadastro está desabilitado até segunda ordem. Procure o RT e seu supervisor.</p>}
         {faltas === 1 && a.status === 'ativo' && <p className="aviso warn">Você tem 1 falta registrada. A próxima falta não justificada desabilita o cadastro.</p>}

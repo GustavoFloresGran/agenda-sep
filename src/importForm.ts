@@ -107,8 +107,9 @@ export interface LinhaImportada {
   avisos: string[]
 }
 
-export function interpretar(texto: string, categorias: Categoria[]): { linhas: LinhaImportada[]; faltando: string[] } {
-  const todas = lerCSV(texto)
+/** Aceita o texto do CSV ou as linhas já lidas da planilha (painel no Apps Script). */
+export function interpretar(texto: string | string[][], categorias: Categoria[]): { linhas: LinhaImportada[]; faltando: string[] } {
+  const todas = typeof texto === 'string' ? lerCSV(texto) : texto.map((l) => l.map(String))
   // Ignora linhas antes do cabeçalho (ex.: "## Sheet name: ..." em algumas exportações).
   const ini = todas.findIndex((l) => l.some((h) => h.trim() === T.carimbo))
   const [cab, ...corpo] = ini >= 0 ? todas.slice(ini) : todas

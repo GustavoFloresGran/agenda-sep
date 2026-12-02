@@ -14,12 +14,14 @@ import Painel from './admin/Painel'
 import PainelAluno from './aluno/PainelAluno'
 import Agendar from './pages/Agendar'
 import Inicio from './pages/Inicio'
+import Portao from './Portao'
 import { ToastHost } from './ui'
 
 // HashRouter: funciona no GitHub Pages sem configuração de servidor.
 export default function App() {
   return (
     <HashRouter>
+      <Portao>
       <Routes>
         <Route path="/" element={<Inicio />} />
         <Route path="/agendar" element={<Agendar />} />
@@ -41,6 +43,7 @@ export default function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Portao>
       <ToastHost />
     </HashRouter>
   )

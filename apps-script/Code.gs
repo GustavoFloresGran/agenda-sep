@@ -1,0 +1,402 @@
+/**
+ * Agenda SEP — servidor do painel da equipe (Google Apps Script).
+ *
+ * O que este script faz:
+ *  - Serve o painel (a mesma interface do site), mas só a versão que o administrador APROVOU.
+ *  - Confere quem está logado com a conta Google e entrega só o que o perfil pode ver:
+ *      Secretária: tudo · Somente leitura: tudo, sem alterar · Aluno: o próprio cadastro e os
+ *      seus pacientes (nome, idade, status e sessões — sem dados de saúde).
+ *  - Guarda os dados numa planilha-banco (uma aba por tipo de registro), que ninguém abre direto.
+ *  - Lê as respostas do Google Forms e, depois da importação, apaga-as da planilha e do formulário.
+ *  - Avisa por e-mail quando chega uma inscrição com categoria de risco (sem dados de saúde no e-mail).
+ *  - Registra cada acesso e cada gravação na aba "acessos" (feita pelo servidor, não pela tela).
+ *
+ * Implantação: veja apps-script/LEIAME.md.
+ */
+
+// ---------- Configuração ----------
+var URL_PAINEL = 'https://gustavofloresgran.github.io/agenda-sep/painel-gas.html';
+var ID_FORM = '1r08QpTOFI-lBGK5dTqDz-kTOJ3RdTy_KWMRq89cSQTQ';
+var ID_RESPOSTAS = '1c-6UqV6Rm94kMzh8eCAvSk81eua24WDbAIvbPeBVz-I';
+
+var COLECOES = ['abordagens', 'categorias', 'salas', 'supervisores', 'alunos', 'pacientes',
+  'vinculos', 'sessoes', 'casos', 'mensagens', 'usuarios', 'logs'];
+// Tipos dos campos (na planilha tudo é texto; estes voltam como número, verdadeiro/falso ou lista).
+var CAMPOS_NUMERO = ['periodo', 'hora', 'numero', 'limitePacientesAluno', 'horasResposta', 'versao'];
+var CAMPOS_SIMNAO = ['ativa', 'ativo', 'triagem', 'atendPsico', 'acompPsiq', 'abordagemManual',
+  'justificada', 'lembreteEnviado', 'enviada'];
+var CAMPOS_LISTA = ['abordagens', 'docs', 'disponibilidade', 'demandasAtende', 'demandasNaoAtende',
+  'categorias', 'alunoGran'];
+// Campos que o próprio aluno pode alterar no seu cadastro.
+var CAMPOS_DO_ALUNO = ['telefone', 'disponibilidade', 'demandasAtende', 'demandasNaoAtende'];
+var CATEGORIAS_RISCO = ['Uso de álcool ou outras drogas', 'Pensamentos de morte ou de se machucar',
+  'Violência sofrida ou violação de direitos'];
+
+var PROPS = PropertiesService.getScriptProperties();
+
+// =====================================================================
+// Funções para o administrador executar no editor
+// =====================================================================
+
+/** 1ª vez: cria a planilha-banco, o gatilho do formulário e aprova a versão atual do painel. */
+function configurar() {
+  if (!PROPS.getProperty('BANCO_ID')) {
+    var ss = SpreadsheetApp.create('Agenda SEP — Banco de dados (SIGILOSO)');
+    COLECOES.concat(['config', 'acessos']).forEach(function (n) { ss.insertSheet(n); });
+    ss.deleteSheet(ss.getSheets()[0]);
+    ss.getSheetByName('acessos').appendRow(['em', 'email', 'acao', 'detalhe']);
+    PROPS.setProperty('BANCO_ID', ss.getId());
+    Logger.log('Planilha-banco criada: ' + ss.getUrl());
+  } else {
+    Logger.log('Planilha-banco já existe: ' + banco_().getUrl());
+  }
+  var existe = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'aoReceberInscricao'; });
+  if (!existe) ScriptApp.newTrigger('aoReceberInscricao').forForm(ID_FORM).onFormSubmit().create();
+  aprovarVersaoDoPainel();
+  Logger.log('Pronto. Agora implante: Implantar > Nova implantação > App da Web (veja o LEIAME).');
+}
+
+/**
+ * Baixa a versão atual do painel do GitHub e passa a servi-la.
+ * Mudanças no GitHub só chegam à equipe quando alguém executa esta função.
+ */
+function aprovarVersaoDoPainel() {
+  var r = UrlFetchApp.fetch(URL_PAINEL + '?v=' + Date.now(), { muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Não consegui baixar o painel (' + r.getResponseCode() + ').');
+  var html = r.getContentText('UTF-8');
+  if (html.indexOf('Agenda SEP') < 0) throw new Error('O arquivo baixado não parece ser o painel.');
+  var id = PROPS.getProperty('PAINEL_ARQ');
+  var arq;
+  if (id) {
+    arq = DriveApp.getFileById(id);
+    arq.setContent(html);
+  } else {
+    arq = DriveApp.createFile('Agenda SEP — painel aprovado.html', html, MimeType.HTML);
+    PROPS.setProperty('PAINEL_ARQ', arq.getId());
+  }
+  var hash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, html, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+  PROPS.setProperty('PAINEL_APROVADO_EM', new Date().toISOString());
+  registrarAcesso_(Session.getEffectiveUser().getEmail(), 'Aprovou versão do painel', hash.slice(0, 16));
+  Logger.log('Versão aprovada (' + Math.round(html.length / 1024) + ' KB, sha256 ' + hash.slice(0, 16) + '…).');
+}
+
+/** Libera o painel para ser incorporado no Google Sites (deixa de bloquear iframes). */
+function permitirIncorporarNoSites() {
+  PROPS.setProperty('PERMITIR_IFRAME', 'sim');
+  Logger.log('Incorporação liberada. Recarregue a página do Sites.');
+}
+
+// =====================================================================
+// Página
+// =====================================================================
+
+function doGet() {
+  var id = PROPS.getProperty('PAINEL_ARQ');
+  if (!id) return HtmlService.createHtmlOutput('<p>O sistema ainda não foi configurado. Execute a função configurar no editor.</p>');
+  var out = HtmlService.createHtmlOutput(DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'))
+    .setTitle('Agenda SEP')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  if (PROPS.getProperty('PERMITIR_IFRAME') === 'sim') out.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  return out;
+}
+
+// =====================================================================
+// API chamada pelo painel (google.script.run). Entradas e saídas em texto JSON.
+// =====================================================================
+
+function carregar() {
+  var q = quemEsta_();
+  if (!ler_('usuarios').length) return JSON.stringify({ tipo: 'vazio', dono: q.dono, email: q.email });
+  if (!q.usuario) {
+    registrarAcesso_(q.email, 'Acesso negado', '');
+    return JSON.stringify({ tipo: 'semAcesso', email: q.email });
+  }
+  var st = estadoCompleto_();
+  var u = q.usuario;
+  if (u.papel === 'aluno') st = filtrarParaAluno_(st, u.alunoId, u);
+  registrarAcesso_(q.email, 'Abriu o painel', u.papel);
+  var pendentes = u.papel === 'secretaria' ? Math.max(0, abaRespostas_().getLastRow() - 1) : 0;
+  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: pendentes });
+}
+
+/** Primeiro uso: grava o estado inicial (dados fictícios). Só o dono do script, e só com o banco vazio. */
+function inicializar(json) {
+  var q = quemEsta_();
+  if (!q.dono) throw new Error('Só o dono do sistema pode inicializar o banco.');
+  if (ler_('usuarios').length) throw new Error('O banco já foi inicializado.');
+  var st = JSON.parse(json);
+  var sec = st.usuarios.filter(function (x) { return x.papel === 'secretaria'; })[0];
+  if (sec) sec.email = q.email;
+  comTrava_(function () {
+    COLECOES.forEach(function (c) { gravarColecao_(c, st[c] || [], []); });
+    gravarConfig_(st.config);
+  });
+  registrarAcesso_(q.email, 'Inicializou o banco', 'dados fictícios');
+  return JSON.stringify({ ok: true });
+}
+
+function salvar(json) {
+  var q = quemEsta_();
+  if (!q.usuario) throw new Error('SEM_ACESSO');
+  var d = JSON.parse(json);
+  var cols = d.colecoes || {};
+  if (q.usuario.papel === 'secretaria') {
+    comTrava_(function () {
+      COLECOES.forEach(function (c) {
+        if (!cols[c]) return;
+        // O histórico (logs) só cresce: nada é apagado pela tela.
+        gravarColecao_(c, cols[c].salvos || [], c === 'logs' ? [] : (cols[c].removidos || []));
+      });
+      if (d.config) gravarConfig_(d.config);
+    });
+    registrarAcesso_(q.email, 'Salvou', Object.keys(cols).map(function (c) {
+      return c + ' ' + (cols[c].salvos || []).length + '/' + (cols[c].removidos || []).length;
+    }).join(', '));
+  } else if (q.usuario.papel === 'aluno') {
+    var proprio = ((cols.alunos && cols.alunos.salvos) || []).filter(function (a) { return a.id === q.usuario.alunoId; })[0];
+    if (!proprio) throw new Error('Alteração não permitida para o seu perfil.');
+    comTrava_(function () {
+      var atual = ler_('alunos').filter(function (a) { return a.id === q.usuario.alunoId; })[0];
+      if (!atual) throw new Error('Cadastro não encontrado.');
+      CAMPOS_DO_ALUNO.forEach(function (k) { if (k in proprio) atual[k] = proprio[k]; });
+      gravarColecao_('alunos', [atual], []);
+    });
+    registrarAcesso_(q.email, 'Aluno atualizou o próprio cadastro', CAMPOS_DO_ALUNO.join(', '));
+  } else {
+    throw new Error('Seu acesso é somente leitura.');
+  }
+  return JSON.stringify({ ok: true });
+}
+
+/** Respostas do formulário ainda não importadas (cabeçalho + linhas, como aparecem na planilha). */
+function respostasNovas() {
+  exigirSecretaria_();
+  var sh = abaRespostas_();
+  if (sh.getLastRow() < 1) return JSON.stringify([]);
+  return JSON.stringify(sh.getDataRange().getDisplayValues());
+}
+
+/** Apaga da planilha de respostas e do próprio formulário o que já entrou no banco. */
+function removerRespostas(json) {
+  var q = exigirSecretaria_();
+  var ids = {};
+  JSON.parse(json).forEach(function (id) { ids[id] = true; });
+  var sh = abaRespostas_();
+  var v = sh.getDataRange().getDisplayValues();
+  var cab = v[0];
+  var cTel = cab.indexOf('Telefone com WhatsApp');
+  var apagadas = 0;
+  var horarios = {};
+  comTrava_(function () {
+    for (var i = v.length - 1; i >= 1; i--) {
+      var id = v[i][0] + '|' + String(v[i][cTel]).replace(/\D/g, '');
+      if (ids[id]) {
+        horarios[lerCarimbo_(v[i][0])] = String(v[i][cTel]).replace(/\D/g, '');
+        sh.deleteRow(i + 1);
+        apagadas++;
+      }
+    }
+  });
+  // O Forms guarda uma cópia própria das respostas: apaga também.
+  var form = FormApp.openById(ID_FORM);
+  var noForm = 0;
+  form.getResponses().forEach(function (r) {
+    var seg = Math.floor(r.getTimestamp().getTime() / 1000);
+    var tel = horarios[seg];
+    if (tel === undefined) return;
+    var resp = r.getItemResponses().filter(function (x) { return x.getItem().getTitle() === 'Telefone com WhatsApp'; })[0];
+    if (resp && String(resp.getResponse()).replace(/\D/g, '') === tel) {
+      form.deleteResponse(r.getId());
+      noForm++;
+    }
+  });
+  registrarAcesso_(q.email, 'Apagou respostas importadas', apagadas + ' da planilha, ' + noForm + ' do formulário');
+  return JSON.stringify({ planilha: apagadas, formulario: noForm });
+}
+
+// =====================================================================
+// Gatilho do formulário
+// =====================================================================
+
+function aoReceberInscricao(e) {
+  var marcadas = [];
+  e.response.getItemResponses().forEach(function (r) {
+    if (r.getItem().getTitle() === 'O que te traz até aqui?') marcadas = r.getResponse() || [];
+  });
+  var risco = marcadas.some(function (m) { return CATEGORIAS_RISCO.indexOf(m) >= 0; });
+  if (!risco) return;
+  var cfg = lerConfig_();
+  var para = cfg.emailSep || Session.getEffectiveUser().getEmail();
+  // Sem nome nem dados de saúde no e-mail: só o aviso para abrir o painel.
+  MailApp.sendEmail(para, 'SEP: nova inscrição com sinal de risco',
+    'Chegou uma inscrição pelo formulário que marcou uma categoria de risco.\n\n' +
+    'Abra o painel, importe as inscrições e avalie o Caso de triagem (POP 9.2):\n' +
+    ScriptApp.getService().getUrl() + '\n\nMensagem automática do Agenda SEP.');
+}
+
+// =====================================================================
+// Identidade e permissões
+// =====================================================================
+
+function quemEsta_() {
+  var email = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+  // Vazio quando o Google não revela a conta (ex.: conta de outra organização).
+  if (!email) throw new Error('SEM_IDENTIDADE');
+  var dono = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  var u = ler_('usuarios').filter(function (x) {
+    return String(x.email || '').toLowerCase() === email && x.ativo !== false;
+  })[0] || null;
+  return { email: email, dono: email === dono, usuario: u };
+}
+
+function exigirSecretaria_() {
+  var q = quemEsta_();
+  if (!q.usuario || q.usuario.papel !== 'secretaria') throw new Error('Apenas a Secretária pode fazer isso.');
+  return q;
+}
+
+function filtrarParaAluno_(st, alunoId, usuario) {
+  var vinculos = st.vinculos.filter(function (v) { return v.alunoId === alunoId; });
+  var idsV = {}, idsP = {};
+  vinculos.forEach(function (v) { idsV[v.id] = true; idsP[v.pacienteId] = true; });
+  return {
+    versao: st.versao,
+    config: st.config,
+    abordagens: st.abordagens,
+    categorias: st.categorias,
+    salas: st.salas,
+    supervisores: st.supervisores.map(function (s) {
+      return { id: s.id, nome: s.nome, email: '', telefone: '', crp: '', abordagens: s.abordagens, ativo: s.ativo, docs: [] };
+    }),
+    alunos: st.alunos.filter(function (a) { return a.id === alunoId; }),
+    // Só o necessário para acompanhar o atendimento: sem contato, renda ou dados de saúde.
+    pacientes: st.pacientes.filter(function (p) { return idsP[p.id]; }).map(function (p) {
+      return { id: p.id, nome: p.nome, nascimento: p.nascimento, responsavel: p.responsavel, foto: p.foto, status: p.status,
+        categorias: [], disponibilidade: [], docs: [] };
+    }),
+    vinculos: vinculos,
+    sessoes: st.sessoes.filter(function (x) { return idsV[x.vinculoId]; }),
+    casos: [], mensagens: [], logs: [],
+    usuarios: [usuario],
+  };
+}
+
+// =====================================================================
+// Planilha-banco
+// =====================================================================
+
+function banco_() {
+  var id = PROPS.getProperty('BANCO_ID');
+  if (!id) throw new Error('O sistema ainda não foi configurado (execute configurar).');
+  return SpreadsheetApp.openById(id);
+}
+function aba_(nome) {
+  var ss = banco_();
+  return ss.getSheetByName(nome) || ss.insertSheet(nome);
+}
+function abaRespostas_() {
+  return SpreadsheetApp.openById(ID_RESPOSTAS).getSheets()[0];
+}
+function comTrava_(fn) {
+  var trava = LockService.getScriptLock();
+  trava.waitLock(30000);
+  try { return fn(); } finally { trava.releaseLock(); }
+}
+
+function estadoCompleto_() {
+  var st = { versao: 1, config: lerConfig_() };
+  COLECOES.forEach(function (c) { st[c] = ler_(c); });
+  // O painel recebe só o histórico recente; a planilha guarda tudo.
+  st.logs = st.logs.sort(function (a, b) { return String(b.em).localeCompare(String(a.em)); }).slice(0, 500);
+  return st;
+}
+
+function codificar_(k, v) {
+  if (v === null || v === undefined) return '';
+  if (CAMPOS_LISTA.indexOf(k) >= 0 || typeof v === 'object') return JSON.stringify(v);
+  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+  return String(v);
+}
+function decodificar_(k, v) {
+  if (v === '' || v === null) return undefined;
+  if (CAMPOS_NUMERO.indexOf(k) >= 0) return Number(v);
+  if (CAMPOS_SIMNAO.indexOf(k) >= 0) return String(v).toUpperCase() === 'TRUE';
+  if (CAMPOS_LISTA.indexOf(k) >= 0) { try { return JSON.parse(v); } catch (e) { return v; } }
+  return String(v);
+}
+
+function ler_(c) {
+  var sh = aba_(c);
+  if (sh.getLastRow() < 2) return [];
+  var v = sh.getDataRange().getDisplayValues();
+  var cab = v[0];
+  return v.slice(1).filter(function (r) { return r[0] !== ''; }).map(function (r) {
+    var o = {};
+    cab.forEach(function (k, i) {
+      if (!k) return;
+      var x = decodificar_(k, r[i]);
+      if (x !== undefined) o[k] = x;
+    });
+    return o;
+  });
+}
+
+/** Atualiza ou acrescenta registros (pelo id) e apaga os removidos. A 1ª coluna é sempre o id. */
+function gravarColecao_(c, salvos, removidos) {
+  var sh = aba_(c);
+  var v = sh.getLastRow() ? sh.getDataRange().getDisplayValues() : [['id']];
+  var cab = v[0].filter(function (k) { return k; });
+  if (cab[0] !== 'id') cab = ['id'].concat(cab.filter(function (k) { return k !== 'id'; }));
+  salvos.forEach(function (o) { Object.keys(o).forEach(function (k) { if (cab.indexOf(k) < 0) cab.push(k); }); });
+  var linhaDe = {};
+  for (var i = 1; i < v.length; i++) if (v[i][0]) linhaDe[v[i][0]] = i + 1;
+  if (sh.getMaxColumns() < cab.length) sh.insertColumnsAfter(sh.getMaxColumns(), cab.length - sh.getMaxColumns());
+  sh.getRange(1, 1, 1, cab.length).setNumberFormat('@').setValues([cab]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  var novas = [];
+  salvos.forEach(function (o) {
+    var linha = cab.map(function (k) { return codificar_(k, o[k]); });
+    if (linhaDe[o.id]) sh.getRange(linhaDe[o.id], 1, 1, cab.length).setNumberFormat('@').setValues([linha]);
+    else novas.push(linha);
+  });
+  if (novas.length) {
+    var ini = Math.max(sh.getLastRow(), 1) + 1;
+    if (sh.getMaxRows() < ini + novas.length - 1) sh.insertRowsAfter(sh.getMaxRows(), ini + novas.length - 1 - sh.getMaxRows());
+    sh.getRange(ini, 1, novas.length, cab.length).setNumberFormat('@').setValues(novas);
+  }
+  removidos.map(function (id) { return linhaDe[id]; }).filter(Boolean)
+    .sort(function (a, b) { return b - a; })
+    .forEach(function (n) { sh.deleteRow(n); });
+}
+
+function lerConfig_() {
+  var sh = aba_('config');
+  var o = {};
+  if (sh.getLastRow() < 1) return o;
+  sh.getDataRange().getDisplayValues().forEach(function (r) {
+    if (r[0]) { var x = decodificar_(r[0], r[1]); if (x !== undefined) o[r[0]] = x; }
+  });
+  return o;
+}
+function gravarConfig_(cfg) {
+  var sh = aba_('config');
+  var linhas = Object.keys(cfg).map(function (k) { return [k, codificar_(k, cfg[k])]; });
+  sh.clearContents();
+  if (linhas.length) sh.getRange(1, 1, linhas.length, 2).setNumberFormat('@').setValues(linhas);
+}
+
+function registrarAcesso_(email, acao, detalhe) {
+  try {
+    aba_('acessos').appendRow([new Date().toISOString(), email || '(desconhecido)', acao, detalhe || '']);
+  } catch (e) { /* o banco pode não existir ainda */ }
+}
+
+/** "02/12/2026 15:10:43" (como aparece na planilha) -> segundos desde 1970. */
+function lerCarimbo_(t) {
+  var m = String(t).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})/);
+  if (!m) return -1;
+  var tz = abaRespostas_().getParent().getSpreadsheetTimeZone();
+  var iso = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) + 'T' + ('0' + m[4]).slice(-2) + ':' + m[5] + ':' + m[6];
+  return Math.floor(Utilities.parseDate(iso, tz, "yyyy-MM-dd'T'HH:mm:ss").getTime() / 1000);
+}

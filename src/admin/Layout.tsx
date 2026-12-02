@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import { manterAgenda, verificarPrazos } from '../actions'
-import { entrar, restaurarDadosDeExemplo, useStore, useUsuario } from '../store'
+import { noServidor } from '../backend'
+import { entrar, restaurarDadosDeExemplo, useConexao, useStore, useUsuario } from '../store'
 import { SimboloG } from '../ui'
 import { hoje } from '../util'
 
@@ -9,10 +10,14 @@ export default function AdminLayout() {
   const u = useUsuario()
   const s = useStore()
   const nav = useNavigate()
+  const con = useConexao()
+  const pendentes = con.tipo === 'ok' ? con.pendentes : 0
+  const podeEditar = u?.papel === 'secretaria'
   useEffect(() => {
+    if (!podeEditar) return
     verificarPrazos()
     manterAgenda()
-  }, [])
+  }, [podeEditar])
   if (!u || u.papel === 'aluno') return <Navigate to="/" replace />
 
   const casos = s.casos.filter((c) => c.status === 'aberto').length
@@ -23,7 +28,7 @@ export default function AdminLayout() {
     ['/admin', 'Início'],
     ['/admin/agenda', 'Agenda', hojeN || undefined],
     ['/admin/fila', 'Fila de espera'],
-    ['/admin/importar', 'Importar inscrições'],
+    ['/admin/importar', 'Importar inscrições', pendentes || undefined],
     ['/admin/compatibilidade', 'Compatibilidade'],
     ['/admin/casos', 'Casos', casos || undefined],
     ['/admin/mensagens', 'Mensagens', msgs || undefined],
@@ -66,22 +71,34 @@ export default function AdminLayout() {
           <span className="small muted">
             {u.nome} · {fila} na fila
           </span>
-          <button className="btn sm" onClick={() => (entrar(null), nav('/'))}>
-            Sair
-          </button>
-          <button
-            className="btn sm ghost"
-            title="Apaga as alterações feitas neste navegador e volta aos dados fictícios iniciais"
-            onClick={() => restaurarDadosDeExemplo()}
-          >
-            Restaurar dados de exemplo
-          </button>
+          {!noServidor && (
+            <>
+              <button className="btn sm" onClick={() => (entrar(null), nav('/'))}>
+                Sair
+              </button>
+              <button
+                className="btn sm ghost"
+                title="Apaga as alterações feitas neste navegador e volta aos dados fictícios iniciais"
+                onClick={() => restaurarDadosDeExemplo()}
+              >
+                Restaurar dados de exemplo
+              </button>
+            </>
+          )}
         </div>
       </aside>
       <main className="main">
         <div className="main-inner">
           <div className="demo-bar">
-            <b>Versão de testes</b> com dados fictícios. WhatsApp e e-mails ficam em “Mensagens” para envio manual.
+            {noServidor ? (
+              <>
+                <b>Painel da equipe</b> (prova de conceito). Dados na planilha-banco do SEP. WhatsApp e e-mails ficam em “Mensagens” para envio manual.
+              </>
+            ) : (
+              <>
+                <b>Versão de testes</b> com dados fictícios. WhatsApp e e-mails ficam em “Mensagens” para envio manual.
+              </>
+            )}
           </div>
           <Outlet />
         </div>

@@ -1,9 +1,10 @@
-import { useState, type ChangeEvent } from 'react'
+import { useEffect, useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { importarInscricoes } from '../actions'
 import { exemploCSV, interpretar, type LinhaImportada } from '../importForm'
 import { nomeCat } from '../lookup'
-import { useStore } from '../store'
+import { chamar, noServidor } from '../backend'
+import { esperarSalvamento, setPendentes, useStore } from '../store'
 import { Badge, toast } from '../ui'
 import { fmtDataHora, idade, linkFormulario, slotCurto } from '../util'
 
@@ -13,13 +14,33 @@ export default function Importar() {
   const [linhas, setLinhas] = useState<LinhaImportada[] | null>(null)
   const [faltando, setFaltando] = useState<string[]>([])
   const [feitas, setFeitas] = useState<number | null>(null)
+  const [buscando, setBuscando] = useState(false)
+  const [limpeza, setLimpeza] = useState('')
+
+  // No painel da equipe, as respostas são lidas direto da planilha do formulário.
+  async function buscarRespostas() {
+    setBuscando(true)
+    try {
+      const linhas = await chamar<string[][]>('respostasNovas')
+      carregar(linhas, 'planilha do formulário')
+      setPendentes(Math.max(0, linhas.length - 1))
+    } catch (e) {
+      toast(`Não foi possível ler a planilha: ${e instanceof Error ? e.message : e}`)
+    } finally {
+      setBuscando(false)
+    }
+  }
+  useEffect(() => {
+    if (noServidor) buscarRespostas()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const ja = new Set(s.pacientes.map((p) => p.origemForm).filter(Boolean))
   const novas = (linhas ?? []).filter((l) => l.dados && !ja.has(l.origemId))
   const repetidas = (linhas ?? []).filter((l) => ja.has(l.origemId)).length
   const comErro = (linhas ?? []).filter((l) => l.erros.length).length
 
-  function carregar(texto: string, nome: string) {
+  function carregar(texto: string | string[][], nome: string) {
     const r = interpretar(texto, s.categorias)
     setArquivo(nome)
     setLinhas(r.linhas)
@@ -41,6 +62,18 @@ export default function Importar() {
     const n = importarInscricoes(novas.map((l) => ({ dados: l.dados!, entrada: l.entrada, origemId: l.origemId })))
     setFeitas(n)
     toast(`${n} inscrição(ões) colocada(s) na fila`)
+    if (noServidor) {
+      // Minimização (LGPD): o que já entrou no banco sai da planilha e do formulário.
+      const ids = (linhas ?? []).filter((l) => l.dados && (ja.has(l.origemId) || novas.includes(l))).map((l) => l.origemId)
+      // Só apaga do formulário depois de confirmar que as inscrições foram gravadas no banco.
+      esperarSalvamento()
+        .then(() => chamar<{ planilha: number; formulario: number }>('removerRespostas', ids))
+        .then((r) => {
+          setLimpeza(`${r.planilha} linha(s) apagada(s) da planilha e ${r.formulario} resposta(s) apagada(s) do formulário.`)
+          buscarRespostas()
+        })
+        .catch((e) => setLimpeza(`Atenção: as respostas não foram apagadas da planilha (${e instanceof Error ? e.message : e}). Apague manualmente.`))
+    }
   }
 
   return (
@@ -52,6 +85,19 @@ export default function Importar() {
         </div>
       </div>
 
+      {noServidor ? (
+        <section className="card stack">
+          <p>
+            As respostas do formulário são lidas direto da planilha. Ao importar, elas entram na fila e são <b>apagadas da planilha e do formulário</b>, para os dados de saúde ficarem só no banco do sistema.
+          </p>
+          <div className="row">
+            <button className="btn primary" disabled={buscando} onClick={buscarRespostas}>
+              {buscando ? 'Lendo a planilha…' : 'Atualizar respostas'}
+            </button>
+          </div>
+          {limpeza && <p className="aviso small">{limpeza}</p>}
+        </section>
+      ) : (
       <section className="card stack">
         <ol className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
           <li>
@@ -91,6 +137,7 @@ export default function Importar() {
           </p>
         )}
       </section>
+      )}
 
       {faltando.length > 0 && (
         <p className="aviso crit">
@@ -118,7 +165,7 @@ export default function Importar() {
                   {' '}e confira os <Link to="/admin/casos">Casos de triagem</Link>
                 </>
               )}
-              . Agora apague essas linhas da planilha do Google.
+              {noServidor ? '.' : '. Agora apague essas linhas da planilha do Google.'}
             </p>
           )}
           <div className="table-wrap">

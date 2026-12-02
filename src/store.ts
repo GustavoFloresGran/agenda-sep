@@ -1,15 +1,20 @@
 import { useSyncExternalStore } from 'react'
+import { chamar, noServidor } from './backend'
 import type { State, Usuario } from './types'
 import { criarDadosIniciais } from './seed'
 import { agoraISO, uid } from './util'
 
-// Camada de dados da fase de testes: tudo fica no navegador (localStorage).
-// Na versão com Supabase, só este arquivo e o actions.ts mudam: as telas continuam iguais.
+// Camada de dados.
+// - GitHub Pages (testes): tudo fica no navegador (localStorage), com dados fictícios.
+// - Apps Script (painel da equipe): os dados vêm da planilha-banco pelo servidor, que
+//   confere quem está logado e entrega só o que o perfil pode ver. Nada fica guardado
+//   no navegador; cada alteração é enviada ao servidor.
 
 const CHAVE = 'sep-agenda:v1'
 const CHAVE_USUARIO = 'sep-agenda:usuario'
 
 function ler<T>(chave: string): T | null {
+  if (noServidor) return null
   try {
     const t = localStorage.getItem(chave)
     return t ? (JSON.parse(t) as T) : null
@@ -18,6 +23,7 @@ function ler<T>(chave: string): T | null {
   }
 }
 function gravar(chave: string, valor: unknown) {
+  if (noServidor) return
   try {
     if (valor === null) localStorage.removeItem(chave)
     else localStorage.setItem(chave, JSON.stringify(valor))
@@ -26,21 +32,127 @@ function gravar(chave: string, valor: unknown) {
   }
 }
 
-let state: State = ler<State>(CHAVE) ?? criarDadosIniciais()
+function estadoVazio(): State {
+  const s = criarDadosIniciais()
+  for (const k of COLECOES) (s[k] as unknown[]) = []
+  return s
+}
+
+export const COLECOES = [
+  'abordagens', 'categorias', 'salas', 'supervisores', 'alunos', 'pacientes',
+  'vinculos', 'sessoes', 'casos', 'mensagens', 'usuarios', 'logs',
+] as const
+type Colecao = (typeof COLECOES)[number]
+
+let state: State = noServidor ? estadoVazio() : (ler<State>(CHAVE) ?? criarDadosIniciais())
 let usuario: Usuario | null = ler<Usuario>(CHAVE_USUARIO)
 const ouvintes = new Set<() => void>()
 const avisar = () => ouvintes.forEach((f) => f())
 
+// ---------- Conexão com o servidor ----------
+export type Conexao =
+  | { tipo: 'local' }
+  | { tipo: 'carregando' }
+  | { tipo: 'ok'; pendentes: number }
+  | { tipo: 'vazio'; dono: boolean; email: string }
+  | { tipo: 'semAcesso'; email: string }
+  | { tipo: 'erro'; mensagem: string }
+let conexao: Conexao = noServidor ? { tipo: 'carregando' } : { tipo: 'local' }
+const setConexao = (c: Conexao) => {
+  conexao = c
+  avisar()
+}
+
+type Resposta =
+  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number }
+  | { tipo: 'vazio'; dono: boolean; email: string }
+  | { tipo: 'semAcesso'; email: string }
+
+function mensagemErro(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  if (m.includes('SEM_IDENTIDADE'))
+    return 'O Google não informou ao sistema qual conta está acessando. Isso acontece quando a conta é de outra organização do Google (por exemplo, um domínio de alunos separado do domínio da equipe).'
+  return m
+}
+
+export async function conectar() {
+  if (!noServidor) return
+  setConexao({ tipo: 'carregando' })
+  try {
+    const r = await chamar<Resposta>('carregar')
+    if (r.tipo === 'ok') {
+      state = r.state
+      usuario = r.usuario
+      setConexao({ tipo: 'ok', pendentes: r.pendentes })
+    } else setConexao(r)
+  } catch (e) {
+    setConexao({ tipo: 'erro', mensagem: mensagemErro(e) })
+  }
+}
+
+/** Primeiro uso: cria o banco com os dados fictícios (só o dono do sistema pode). */
+export async function inicializarBanco() {
+  setConexao({ tipo: 'carregando' })
+  try {
+    await chamar('inicializar', criarDadosIniciais())
+    await conectar()
+  } catch (e) {
+    setConexao({ tipo: 'erro', mensagem: mensagemErro(e) })
+  }
+}
+
+export function setPendentes(n: number) {
+  if (conexao.tipo === 'ok') setConexao({ ...conexao, pendentes: n })
+}
+
+/** Só o que mudou: registros alterados ou novos e ids removidos, por coleção. */
+function diferenca(antes: State, depois: State) {
+  const colecoes: Partial<Record<Colecao, { salvos: unknown[]; removidos: string[] }>> = {}
+  for (const c of COLECOES) {
+    const a = antes[c] as { id: string }[]
+    const d = depois[c] as { id: string }[]
+    if (a === d) continue
+    const mapa = new Map(a.map((x) => [x.id, JSON.stringify(x)]))
+    const ids = new Set(d.map((x) => x.id))
+    const salvos = d.filter((x) => mapa.get(x.id) !== JSON.stringify(x))
+    const removidos = a.filter((x) => !ids.has(x.id)).map((x) => x.id)
+    if (salvos.length || removidos.length) colecoes[c] = { salvos, removidos }
+  }
+  const config = JSON.stringify(antes.config) !== JSON.stringify(depois.config) ? depois.config : undefined
+  return { colecoes, config }
+}
+
+let fila: Promise<unknown> = Promise.resolve()
+let falhou = false
+function enviar(antes: State, depois: State) {
+  const d = diferenca(antes, depois)
+  if (!Object.keys(d.colecoes).length && !d.config) return
+  fila = fila
+    .then(() => chamar('salvar', d))
+    .catch((e) => {
+      falhou = true
+      setConexao({ tipo: 'erro', mensagem: `Não foi possível salvar a última alteração. Recarregue a página antes de continuar. (${mensagemErro(e)})` })
+    })
+}
+/** Espera as gravações pendentes terminarem; falha se alguma não foi salva no servidor. */
+export async function esperarSalvamento() {
+  await fila
+  if (falhou) throw new Error('Alterações não salvas')
+}
+
+// ---------- API usada pelas telas ----------
 export const getState = () => state
 export const getUsuario = () => usuario
 
 /** Aplica uma alteração sobre uma cópia do estado e salva. */
 export function alterar(fn: (s: State) => void) {
+  const antes = state
   const copia = structuredClone(state)
   fn(copia)
   state = copia
   gravar(CHAVE, state)
   avisar()
+  if (noServidor) enviar(antes, copia)
 }
 
 export function registrarLog(s: State, acao: string, alvo: string) {
@@ -49,12 +161,14 @@ export function registrarLog(s: State, acao: string, alvo: string) {
 }
 
 export function entrar(u: Usuario | null) {
+  if (noServidor) return // no painel da equipe, quem entra é definido pelo login Google
   usuario = u
   gravar(CHAVE_USUARIO, u)
   avisar()
 }
 
 export function restaurarDadosDeExemplo() {
+  if (noServidor) return
   state = criarDadosIniciais()
   gravar(CHAVE, state)
   avisar()
@@ -71,4 +185,7 @@ export function useStore(): State {
 }
 export function useUsuario(): Usuario | null {
   return useSyncExternalStore(assinar, () => usuario)
+}
+export function useConexao(): Conexao {
+  return useSyncExternalStore(assinar, () => conexao)
 }
