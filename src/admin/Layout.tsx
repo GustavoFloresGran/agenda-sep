@@ -23,6 +23,7 @@ export default function AdminLayout() {
     ['/admin', 'Início'],
     ['/admin/agenda', 'Agenda', hojeN || undefined],
     ['/admin/fila', 'Fila de espera'],
+    ['/admin/importar', 'Importar inscrições'],
     ['/admin/compatibilidade', 'Compatibilidade'],
     ['/admin/casos', 'Casos', casos || undefined],
     ['/admin/mensagens', 'Mensagens', msgs || undefined],

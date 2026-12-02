@@ -38,6 +38,18 @@ npm run dev
 
 Para uma prévia em arquivo único (tudo embutido num `index.html`): `npm run build:single`.
 
+## Inscrição pelo Google Forms (em teste)
+
+Para não abrir o sistema a pessoas de fora, a inscrição pública pode ser feita por um Google Forms. O sistema só lê as respostas.
+
+1. Em https://script.google.com, crie um projeto, cole `google/criar-formulario.gs` e execute `criarFormulario`. O registro de execução mostra o link público, o link de edição e a planilha de respostas.
+2. No Forms, personalize o tema (imagem de cabeçalho e cor). Não renomeie as perguntas: o importador usa os títulos.
+3. No sistema, em **Configurações → Geral**, cole o link público. O botão de inscrição da página inicial passa a abrir o formulário.
+4. Para importar: na planilha, **Arquivo → Fazer download → .csv**; no sistema, **Importar inscrições**. O arquivo é lido só no navegador. Respostas repetidas são ignoradas e a ordem da fila segue a hora do envio.
+5. Depois de importar, apague as linhas da planilha e o .csv baixado.
+
+Cuidados: deixe desligado "Ver resumo das respostas" no Forms e não compartilhe a planilha por link. A foto não é pedida no formulário (o upload de arquivo exige conta Google); ela fica para o primeiro atendimento.
+
 ## Próxima fase: dados de verdade
 
 1. Criar um projeto gratuito no [Supabase](https://supabase.com) e rodar `supabase/schema.sql` no SQL Editor. Ele cria as tabelas, as permissões por perfil e a função pública de inscrição.

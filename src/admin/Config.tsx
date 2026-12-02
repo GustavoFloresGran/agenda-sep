@@ -439,6 +439,9 @@ function Geral() {
         <Field label="Limite de pacientes por aluno">
           <input id="cfg-limite" type="number" min={1} max={10} defaultValue={c.limitePacientesAluno} onBlur={(e) => set('limitePacientesAluno', Number(e.target.value) || 3)} />
         </Field>
+        <Field label="Link do formulário de inscrição (Google Forms)" dica="Se preenchido, o botão de inscrição da página inicial abre o formulário.">
+          <input id="cfg-form" type="url" defaultValue={c.formularioUrl ?? ''} placeholder="https://docs.google.com/forms/d/e/.../viewform" onBlur={(e) => set('formularioUrl', e.target.value.trim())} />
+        </Field>
         <Field label="Prazo de resposta do paciente (horas)">
           <input id="cfg-prazo" type="number" min={1} max={168} defaultValue={c.horasResposta} onBlur={(e) => set('horasResposta', Number(e.target.value) || 24)} />
         </Field>

@@ -34,14 +34,27 @@ export default function Inicio() {
         </header>
 
         <div className="home-cards">
-          <Link to="/agendar" className="card home-card">
-            <span className="eyebrow">Para a comunidade</span>
-            <h2>Quero atendimento psicológico</h2>
-            <p className="muted">Escolha os dias e horários em que pode vir e preencha a inscrição. Não precisa criar conta.</p>
-            <span className="btn primary" style={{ alignSelf: 'flex-start' }}>
-              Fazer inscrição
-            </span>
-          </Link>
+          {(() => {
+            const conteudo = (
+              <>
+                <span className="eyebrow">Para a comunidade</span>
+                <h2>Quero atendimento psicológico</h2>
+                <p className="muted">Escolha os dias e horários em que pode vir e preencha a inscrição. Não precisa criar conta.</p>
+                <span className="btn primary" style={{ alignSelf: 'flex-start' }}>
+                  Fazer inscrição
+                </span>
+              </>
+            )
+            return s.config.formularioUrl ? (
+              <a href={s.config.formularioUrl} className="card home-card" target="_blank" rel="noreferrer">
+                {conteudo}
+              </a>
+            ) : (
+              <Link to="/agendar" className="card home-card">
+                {conteudo}
+              </Link>
+            )
+          })()}
 
           <form className="card home-card" onSubmit={acessar}>
             <span className="eyebrow">Equipe e estagiários</span>

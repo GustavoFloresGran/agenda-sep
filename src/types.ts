@@ -91,6 +91,8 @@ export interface Paciente {
   abordagemManual: boolean
   status: StatusPaciente
   docs: DocItem[]
+  /** Identificador da resposta do Google Forms (carimbo + telefone), para não importar duas vezes. */
+  origemForm?: string
 }
 
 export type StatusVinculo = 'aguardando' | 'ativo' | 'encerrado' | 'recusado'
@@ -189,6 +191,8 @@ export interface Config {
   whatsappSep: string
   limitePacientesAluno: number
   horasResposta: number
+  /** Link público do Google Forms de inscrição. Se vazio, usa a página de inscrição do próprio sistema. */
+  formularioUrl?: string
 }
 
 export interface State {

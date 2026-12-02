@@ -92,7 +92,8 @@ create table pacientes (
   abordagem_id uuid references abordagens(id),
   abordagem_manual boolean not null default false,
   status text not null default 'fila' check (status in ('fila', 'aguardando', 'atendimento', 'desabilitado', 'encerrado')),
-  docs jsonb not null default '[]'
+  docs jsonb not null default '[]',
+  origem_form text unique                   -- resposta do Google Forms (carimbo + telefone), evita importar duas vezes
 );
 
 -- ---------- Atendimento ----------
@@ -207,4 +208,6 @@ begin
   insert into logs (usuario, acao, alvo) values ('Página pública', 'Inscrição pela página pública', dados->>'nome');
   return novo;
 end $$;
+-- Se a inscrição for só pelo Google Forms (decisão de 02/12/2026, em teste), apague a linha abaixo:
+-- assim nenhuma parte do banco aceita acesso sem login.
 grant execute on function inscrever_paciente(jsonb) to anon;

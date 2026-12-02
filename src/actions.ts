@@ -74,35 +74,54 @@ function setDoc(docs: { tipo: string; status: string; por?: string; em?: string 
 // ---------- Inscrição pública ----------
 export type DadosInscricao = Omit<
   Paciente,
-  'id' | 'criadoEm' | 'entradaFila' | 'abordagemId' | 'abordagemManual' | 'status' | 'docs'
+  'id' | 'criadoEm' | 'entradaFila' | 'abordagemId' | 'abordagemManual' | 'status' | 'docs' | 'origemForm'
 >
 export function inscreverPaciente(d: DadosInscricao): string {
   const id = uid()
-  alterar((s) => {
-    const triagem = temTriagem(d.categorias, s.categorias)
-    const p: Paciente = {
-      ...d,
-      id,
-      urgencia: triagem ? 'alta' : d.urgencia,
-      criadoEm: agoraISO(),
-      entradaFila: agoraISO(),
-      abordagemId: abordagemSugerida(d.categorias, s.categorias),
-      abordagemManual: false,
-      status: 'fila',
-      docs: docsIniciaisPaciente(ehMenor(d.nascimento)),
-    }
-    s.pacientes.push(p)
-    if (triagem) {
-      const nomes = d.categorias
-        .map((c) => s.categorias.find((x) => x.id === c))
-        .filter((c) => c?.triagem)
-        .map((c) => c!.nome)
-        .join(', ')
-      abrirCaso(s, 'triagem', `Inscrição marcou categoria de risco: ${nomes}. Avaliar encaminhamento (POP 9.2).`, { pacienteId: id })
-    }
-    registrarLog(s, 'Inscrição pela página pública', p.nome)
-  })
+  alterar((s) => criarInscricao(s, id, d))
   return id
+}
+
+/** Importa respostas do Google Forms. A data de entrada na fila é a hora em que a pessoa respondeu. */
+export function importarInscricoes(lista: { dados: DadosInscricao; entrada: string; origemId: string }[]): number {
+  let n = 0
+  alterar((s) => {
+    const ja = new Set(s.pacientes.map((p) => p.origemForm).filter(Boolean))
+    for (const x of lista) {
+      if (ja.has(x.origemId)) continue
+      criarInscricao(s, uid(), x.dados, { entrada: x.entrada, origemForm: x.origemId })
+      ja.add(x.origemId)
+      n++
+    }
+    if (n) registrarLog(s, `Importou ${n} inscrição(ões) do formulário`, 'Google Forms')
+  })
+  return n
+}
+
+function criarInscricao(s: State, id: string, d: DadosInscricao, origem?: { entrada: string; origemForm: string }) {
+  const triagem = temTriagem(d.categorias, s.categorias)
+  const p: Paciente = {
+    ...d,
+    id,
+    urgencia: triagem ? 'alta' : d.urgencia,
+    criadoEm: agoraISO(),
+    entradaFila: origem?.entrada ?? agoraISO(),
+    origemForm: origem?.origemForm,
+    abordagemId: abordagemSugerida(d.categorias, s.categorias),
+    abordagemManual: false,
+    status: 'fila',
+    docs: docsIniciaisPaciente(ehMenor(d.nascimento)),
+  }
+  s.pacientes.push(p)
+  if (triagem) {
+    const nomes = d.categorias
+      .map((c) => s.categorias.find((x) => x.id === c))
+      .filter((c) => c?.triagem)
+      .map((c) => c!.nome)
+      .join(', ')
+    abrirCaso(s, 'triagem', `Inscrição marcou categoria de risco: ${nomes}. Avaliar encaminhamento (POP 9.2).`, { pacienteId: id })
+  }
+  if (!origem) registrarLog(s, 'Inscrição pela página pública', p.nome)
 }
 
 // ---------- Agendamento ----------

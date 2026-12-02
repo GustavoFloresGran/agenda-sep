@@ -5,6 +5,7 @@ import Compat from './admin/Compat'
 import Config from './admin/Config'
 import { Alunos, Supervisores } from './admin/Equipe'
 import Fila from './admin/Fila'
+import Importar from './admin/Importar'
 import AdminLayout from './admin/Layout'
 import Log from './admin/Log'
 import Mensagens from './admin/Mensagens'
@@ -27,6 +28,7 @@ export default function App() {
           <Route index element={<Painel />} />
           <Route path="agenda" element={<Agenda />} />
           <Route path="fila" element={<Fila />} />
+          <Route path="importar" element={<Importar />} />
           <Route path="compatibilidade" element={<Compat />} />
           <Route path="casos" element={<Casos />} />
           <Route path="mensagens" element={<Mensagens />} />
