@@ -5,7 +5,7 @@ import { exemploCSV, interpretar, type LinhaImportada } from '../importForm'
 import { nomeCat } from '../lookup'
 import { useStore } from '../store'
 import { Badge, toast } from '../ui'
-import { fmtDataHora, idade, slotCurto } from '../util'
+import { fmtDataHora, idade, linkFormulario, slotCurto } from '../util'
 
 export default function Importar() {
   const s = useStore()
@@ -78,11 +78,11 @@ export default function Importar() {
           </button>
         </div>
         <p className="small muted">O arquivo é lido só neste navegador. Nada é enviado para servidores.</p>
-        {s.config.formularioUrl ? (
+        {linkFormulario(s.config) ? (
           <p className="small">
             Formulário público:{' '}
-            <a href={s.config.formularioUrl} target="_blank" rel="noreferrer">
-              {s.config.formularioUrl}
+            <a href={linkFormulario(s.config)} target="_blank" rel="noreferrer">
+              {linkFormulario(s.config)}
             </a>
           </p>
         ) : (

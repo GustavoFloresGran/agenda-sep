@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { entrar, useStore } from '../store'
 import { TopoPublico } from '../ui'
+import { linkFormulario } from '../util'
 
 export default function Inicio() {
   const s = useStore()
@@ -45,8 +46,8 @@ export default function Inicio() {
                 </span>
               </>
             )
-            return s.config.formularioUrl ? (
-              <a href={s.config.formularioUrl} className="card home-card" target="_blank" rel="noreferrer">
+            return linkFormulario(s.config) ? (
+              <a href={linkFormulario(s.config)} className="card home-card" target="_blank" rel="noreferrer">
                 {conteudo}
               </a>
             ) : (
