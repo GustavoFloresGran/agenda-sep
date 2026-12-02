@@ -108,7 +108,10 @@ export interface LinhaImportada {
 }
 
 export function interpretar(texto: string, categorias: Categoria[]): { linhas: LinhaImportada[]; faltando: string[] } {
-  const [cab, ...corpo] = lerCSV(texto)
+  const todas = lerCSV(texto)
+  // Ignora linhas antes do cabeçalho (ex.: "## Sheet name: ..." em algumas exportações).
+  const ini = todas.findIndex((l) => l.some((h) => h.trim() === T.carimbo))
+  const [cab, ...corpo] = ini >= 0 ? todas.slice(ini) : todas
   if (!cab) return { linhas: [], faltando: ['arquivo vazio'] }
   const col = (titulo: string) => cab.findIndex((h) => h.trim() === titulo)
   const obrigatorias = [T.carimbo, T.nome, T.nascimento, T.telefone, T.categorias]
