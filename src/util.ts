@@ -107,6 +107,9 @@ export const FAIXAS_RENDA = [
 /** Formulário público de inscrição (Google Forms) criado em 02/12/2026. Pode ser trocado em Configurações > Geral. */
 export const FORMULARIO_PADRAO = 'https://docs.google.com/forms/d/e/1FAIpQLSdHUHswOv6JR-sCtseu5ujmd22lpDvZCaNkfNEEuxElCiyP-g/viewform'
 /** Link do formulário em uso: o da configuração ou o padrão. Vazio = página de inscrição do próprio sistema. */
-export const linkFormulario = (c: { formularioUrl?: string }) => c.formularioUrl ?? FORMULARIO_PADRAO
+export const linkFormulario = (c: { formularioUrl?: string }) => {
+  const u = c.formularioUrl ?? FORMULARIO_PADRAO
+  return /^https:\/\//i.test(u) ? u : '' // só endereços https (evita links "javascript:")
+}
 
 export const GENEROS = ['Feminino', 'Masculino', 'Não binário', 'Outro', 'Prefiro não informar']

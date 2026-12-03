@@ -40,6 +40,7 @@ var PROPS = PropertiesService.getScriptProperties();
 
 /** 1ª vez: cria a planilha-banco, o gatilho do formulário e aprova a versão atual do painel. */
 function configurar() {
+  exigirDono_();
   if (!PROPS.getProperty('BANCO_ID')) {
     var ss = SpreadsheetApp.create('Agenda SEP — Banco de dados (SIGILOSO)');
     COLECOES.concat(['config', 'acessos']).forEach(function (n) { ss.insertSheet(n); });
@@ -61,6 +62,7 @@ function configurar() {
  * Mudanças no GitHub só chegam à equipe quando alguém executa esta função.
  */
 function aprovarVersaoDoPainel() {
+  exigirDono_();
   var r = UrlFetchApp.fetch(URL_PAINEL + '?v=' + Date.now(), { muteHttpExceptions: true });
   if (r.getResponseCode() !== 200) throw new Error('Não consegui baixar o painel (' + r.getResponseCode() + ').');
   var html = r.getContentText('UTF-8');
@@ -83,6 +85,7 @@ function aprovarVersaoDoPainel() {
 
 /** Libera o painel para ser incorporado no Google Sites (deixa de bloquear iframes). */
 function permitirIncorporarNoSites() {
+  exigirDono_();
   PROPS.setProperty('PERMITIR_IFRAME', 'sim');
   Logger.log('Incorporação liberada. Recarregue a página do Sites.');
 }
@@ -231,6 +234,12 @@ var CODIGO_MINUTOS = 10;
 var CODIGO_TENTATIVAS = 5;
 var PEDIDOS_POR_HORA = 4;
 var SESSAO_HORAS = 6; // máximo do cache do Apps Script
+var PEDIDOS_GERAIS_POR_HORA = 40; // teto para todos os e-mails juntos (protege a cota de e-mails)
+
+/** Espera aleatória nas respostas negativas, para o tempo de resposta não revelar se o e-mail existe. */
+function esperaAleatoria_() {
+  Utilities.sleep(700 + Math.floor(Math.random() * 700));
+}
 
 function hash_(t) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, t, Utilities.Charset.UTF_8)
@@ -243,16 +252,25 @@ function pedirCodigo(json) {
   var cache = CacheService.getScriptCache();
   var generica = JSON.stringify({ ok: true });
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return generica;
-  var chaveLim = 'lim:' + email;
-  var pedidos = Number(cache.get(chaveLim) || 0);
-  if (pedidos >= PEDIDOS_POR_HORA) {
-    registrarAcesso_(email, 'Código bloqueado (muitos pedidos)', '');
+  // Contadores atualizados com trava, para pedidos simultâneos não escaparem do limite.
+  var bloqueio = comTrava_(function () {
+    var geral = Number(cache.get('lim:geral') || 0);
+    var pedidos = Number(cache.get('lim:' + email) || 0);
+    if (geral >= PEDIDOS_GERAIS_POR_HORA) return 'geral';
+    if (pedidos >= PEDIDOS_POR_HORA) return 'email';
+    cache.put('lim:geral', String(geral + 1), 3600);
+    cache.put('lim:' + email, String(pedidos + 1), 3600);
+    return '';
+  });
+  if (bloqueio) {
+    registrarAcesso_(email, 'Código bloqueado (muitos pedidos)', bloqueio === 'geral' ? 'limite geral' : 'limite do e-mail');
+    esperaAleatoria_();
     return generica;
   }
-  cache.put(chaveLim, String(pedidos + 1), 3600);
   var u = usuarioPorEmail_(email, true);
   if (!u) {
     registrarAcesso_(email, 'Pedido de código negado', 'e-mail sem acesso de aluno');
+    esperaAleatoria_();
     return generica; // não revela quais e-mails estão cadastrados
   }
   var digitos = hash_(Utilities.getUuid() + Utilities.getUuid()).replace(/\D/g, '');
@@ -272,21 +290,33 @@ function confirmarCodigo(json) {
   var email = String(d.email || '').trim().toLowerCase();
   var codigo = String(d.codigo || '').replace(/\D/g, '');
   var cache = CacheService.getScriptCache();
-  var salvo = cache.get('cod:' + email);
-  if (!salvo) throw new Error('Código expirado ou inexistente. Peça um novo código.');
-  salvo = JSON.parse(salvo);
-  salvo.n++;
-  if (salvo.h !== hash_(email + ':' + codigo)) {
+  // Ler, contar e conferir a tentativa com trava: sem ela, tentativas simultâneas
+  // leriam o mesmo contador e passariam do limite de 5.
+  var r = comTrava_(function () {
+    var salvo = cache.get('cod:' + email);
+    if (!salvo) return 'expirado';
+    salvo = JSON.parse(salvo);
+    salvo.n++;
+    if (salvo.h === hash_(email + ':' + codigo)) {
+      cache.remove('cod:' + email);
+      return 'ok';
+    }
     if (salvo.n >= CODIGO_TENTATIVAS) {
       cache.remove('cod:' + email);
-      registrarAcesso_(email, 'Código bloqueado (tentativas)', '');
-      throw new Error('Muitas tentativas. Peça um novo código.');
+      return 'bloqueado';
     }
     cache.put('cod:' + email, JSON.stringify(salvo), CODIGO_MINUTOS * 60);
-    registrarAcesso_(email, 'Código incorreto', 'tentativa ' + salvo.n);
+    return 'errado:' + salvo.n;
+  });
+  if (r === 'expirado') throw new Error('Código expirado ou inexistente. Peça um novo código.');
+  if (r === 'bloqueado') {
+    registrarAcesso_(email, 'Código bloqueado (tentativas)', '');
+    throw new Error('Muitas tentativas. Peça um novo código.');
+  }
+  if (r !== 'ok') {
+    registrarAcesso_(email, 'Código incorreto', 'tentativa ' + r.split(':')[1]);
     throw new Error('Código incorreto.');
   }
-  cache.remove('cod:' + email);
   var token = hash_(Utilities.getUuid() + Utilities.getUuid() + email);
   cache.put('ses:' + token, email, SESSAO_HORAS * 3600);
   registrarAcesso_(email, 'Entrou por código', '');
@@ -304,6 +334,8 @@ function sair(json) {
 // =====================================================================
 
 function aoReceberInscricao(e) {
+  // Só o gatilho do Forms entrega um objeto com métodos; chamadas vindas da página não.
+  if (!e || !e.response || typeof e.response.getItemResponses !== 'function') return;
   var marcadas = [];
   e.response.getItemResponses().forEach(function (r) {
     if (r.getItem().getTitle() === 'O que te traz até aqui?') marcadas = r.getResponse() || [];
@@ -359,6 +391,17 @@ function usuarioPorEmail_(email, soAluno) {
   return u;
 }
 
+/**
+ * Funções de administração (configurar, aprovar versão, liberar iframe) só podem ser executadas
+ * pelo dono do script — no editor, ou logado com a própria conta. Toda função sem "_" no fim pode
+ * ser chamada pela página, inclusive por visitantes do portal dos alunos; por isso a trava.
+ */
+function exigirDono_() {
+  var ativo = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+  var dono = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  if (!ativo || ativo !== dono) throw new Error('Função restrita ao administrador do sistema (execute pelo editor).');
+}
+
 function exigirSecretaria_(token) {
   var q = quemEsta_(token);
   if (!q.usuario || q.usuario.papel !== 'secretaria') throw new Error('Apenas a Secretária pode fazer isso.');
@@ -385,7 +428,10 @@ function filtrarParaAluno_(st, alunoId, usuario) {
         categorias: [], disponibilidade: [], docs: [] };
     }),
     vinculos: vinculos,
-    sessoes: st.sessoes.filter(function (x) { return idsV[x.vinculoId]; }),
+    // Sem as observações da Secretária (podem citar atestados ou motivos de falta).
+    sessoes: st.sessoes.filter(function (x) { return idsV[x.vinculoId]; }).map(function (x) {
+      var c = JSON.parse(JSON.stringify(x)); delete c.obs; return c;
+    }),
     casos: [], mensagens: [], logs: [],
     usuarios: [usuario],
   };
