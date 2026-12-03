@@ -2,3 +2,113 @@ node_modules
 dist
 dist-gas
 dist-single
+
+# >>> vibe-better 0.1.0 — não edite dentro deste bloco >>>
+# Segredos e credenciais — nunca versionar
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+serviceAccountKey*.json
+*-firebase-adminsdk-*.json
+*adminsdk*.json
+secrets.*
+*_rsa
+*_dsa
+*_ed25519
+
+# Firebase — cache e log locais (mantém o `git status` legível)
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Ferramentas do Vibe Better
+#
+# A regra é INVERTIDA de propósito: ignora tudo dentro de `.vibe-better/` e
+# devolve, nome a nome, só o que deve viajar com o repositório.
+#
+# A forma óbvia — listar o que é local — foi tentada e falha em silêncio. Ela
+# depende de alguém lembrar de acrescentar uma linha a cada arquivo de estado
+# novo, e ninguém lembra: dois arquivos passaram meses sendo versionados só porque
+# não terminavam em `.json` e o glob não os pegava. Arquivo de estado novo nasce
+# ignorado; arquivo que deve viajar precisa ser DECLARADO aqui, e é uma decisão
+# que se toma uma vez por arquivo.
+#
+# É o que faz o `historico.jsonl` e o relatório HTML nascerem fora do git sem
+# ninguém ter de pensar nisso.
+#
+# Fica de fora, portanto: o binário do gitleaks (6,7 MB por projeto), os
+# relatórios do gitleaks (gerados com --redact, mas fora do histórico de qualquer
+# forma — assim um segredo não chega ao git nem se a redação falhar num gitleaks
+# futuro), o contador de bloqueios, o log, as cópias de segurança, e o
+# `install.lock`. Este último importa: versionado, ele seria copiado para quem
+# clonasse o repo, e as instalações dessas pessoas seriam contadas como "update"
+# da sua na telemetria. A versão e os packs já ficam no rodapé do AGENTS.md.
+.vibe-better/*
+# E o que VIAJA: os playbooks, o verificador e o gerador de relatório. É isso que
+# faz a IA de quem clonar ler as mesmas regras e ter as mesmas ferramentas à mão.
+# As rules não aparecem aqui porque moram no AGENTS.md, na raiz.
+!.vibe-better/playbooks/
+!.vibe-better/check
+!.vibe-better/relatorio
+# O desinstalador viaja também: quem clonar o repositório precisa poder sair dele
+# sem baixar nada.
+!.vibe-better/desinstalar
+# E as exceções que o projeto declarou: `.vibe-better/permitidos`. Elas viajam
+# porque exceção é decisão do PROJETO, não da máquina — quem clona precisa herdar
+# (senão a verificação dele acusa o que já foi decidido) e quem revisa precisa
+# ver. Cada linha traz o motivo, e é isso que a torna revisável num diff.
+!.vibe-better/permitidos
+
+# E o guia para a IA sem adaptador. Ele viaja pelo mesmo motivo dos playbooks: quem
+# clonar este projeto pode usar outra ferramenta de IA, e é justamente essa pessoa
+# que precisa dele.
+!.vibe-better/PARA-A-IA.md
+
+# O relatório gerado. Ele nasce na RAIZ do projeto de propósito — dentro de uma
+# pasta que começa com ponto, ninguém acha o arquivo que acabou de gerar. Como
+# está fora de `.vibe-better/`, a regra acima não o cobre, e o nome precisa
+# aparecer aqui.
+#
+# Atenção ao que isto NÃO resolve: o git ignorar não impede um deploy de publicar
+# a pasta. O `git viberelatorio` avisa quando o relatório nasceria DENTRO do que
+# vai para o ar — e, no Firebase, diz a entrada exata para acrescentar ao
+# `ignore` do firebase.json.
+relatorio-vibe-better.html
+
+# Dependências e build
+node_modules/
+vendor/
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+build/
+.next/
+target/
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Backups e temporários — onde secret costuma escapar sem ninguém notar
+*.bak
+*.old
+*.orig
+*~
+*.tmp
+dump.sql
+*.sqlite
+*.db
+# <<< vibe-better <<<

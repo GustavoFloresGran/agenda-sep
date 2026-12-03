@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# vibe-better:hook — esta linha é como o instalador reconhece que o hook é NOSSO.
+# Sem ela, "posso sobrescrever este arquivo?" não tem resposta, e a suposição de
+# que `.githooks/pre-commit` só pode ser nosso já destruiu hook de outra pessoa.
+# =============================================================================
+# Vibe Better — pre-commit
+# Gerado automaticamente. Não edite: será sobrescrito no próximo update.
+# =============================================================================
+# Faz UMA coisa e faz rápido: impede que segredo entre no histórico.
+# O resto da qualidade é responsabilidade das rules que a IA lê.
+# =============================================================================
+
+set -u
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# No Windows o binário é `gitleaks.exe`, e o `[ -x ]` do bash devolve falso para o
+# caminho sem `.exe`. Sem estas duas linhas, o hook concluiria "detector ausente"
+# num projeto onde ele está instalado — e falha aberto, deixando o commit passar.
+GITLEAKS="$REPO_ROOT/.vibe-better/bin/gitleaks"
+[ -x "$GITLEAKS" ] || [ ! -x "$GITLEAKS.exe" ] || GITLEAKS="$GITLEAKS.exe"
+
+# Sem gitleaks instalado, avisa alto mas não trava o trabalho de ninguém.
+# Falhar aberto aqui é decisão consciente: um hook quebrado que bloqueia todo
+# commit faz a pessoa desinstalar o Vibe Better inteiro. Perde-se mais.
+if [ ! -x "$GITLEAKS" ]; then
+  command -v gitleaks >/dev/null 2>&1 && GITLEAKS="$(command -v gitleaks)" || {
+    echo ""
+    echo "  ⚠  Vibe Better: gitleaks não encontrado — commit NÃO foi verificado."
+    echo "     Rode o instalador de novo para restaurar a proteção."
+    echo ""
+    exit 0
+  }
+fi
+
+# Verifica apenas o que está staged. Rápido por construção.
+REPORT="$REPO_ROOT/.vibe-better/last-block.json"
+mkdir -p "$(dirname "$REPORT")" 2>/dev/null
+
+# Avisos que NÃO bloqueiam. Ficam aqui, e não só no .vibe-better/check, porque
+# este é o único momento em que a pessoa é interrompida sem precisar pedir.
+#
+# Avisar em vez de bloquear é decisão consciente, pela mesma razão do bloco
+# acima: hook que trava trabalho legítimo faz desinstalar o Vibe Better inteiro,
+# e aí a proteção que importa vai embora junto. Bloquear fica reservado a segredo.
+#
+# Uma passada só no diff do que está sendo commitado — rápido, e olha apenas
+# linha ADICIONADA. Nada aqui pode alterar o código de saída.
+avisos_nao_bloqueantes() {
+  local d
+  # Os NOSSOS arquivos ficam fora da varredura, e o motivo é um falso positivo
+  # que acontece com todo mundo: o playbook `revisar-firestore.md` ENSINA sobre
+  # `allow ... if true` mostrando o padrão, e os playbooks são versionados de
+  # propósito (têm de viajar com o repositório). Sem esta exclusão, o primeiro
+  # commit depois de instalar avisa "seu banco está aberto" por causa da
+  # documentação que nós mesmos acabamos de escrever no projeto da pessoa.
+  #
+  # É o mesmo erro do `.env` acusado por seguir a instrução do instalador: numa
+  # ferramenta de segurança, aviso que grita errado ensina a ignorar aviso — e o
+  # que se perde é o próximo, que era verdadeiro.
+  #
+  # Nada de cobertura se perde: a verificação 4 do `check` varre o projeto INTEIRO
+  # à procura de CPF, e a 3 lê os arquivos de regra do banco. Aqui é o empurrão no
+  # momento do commit, e o momento do commit é sobre o que a PESSOA escreveu.
+  # O diff vem INTEIRO, com os cabeçalhos `+++ b/<caminho>`, e não só as linhas
+  # somadas. É o que permite saber em QUE arquivo o padrão apareceu — sem isso o
+  # aviso não tem como respeitar as exceções que o projeto declarou, e continuaria
+  # gritando a cada commit no caso que ele mesmo motivou.
+  d="$(git diff --cached --unified=0 --no-color 2>/dev/null -- \
+        ':(exclude).vibe-better/**' ':(exclude)AGENTS.md' || true)"
+  [ -n "$d" ] || return 0
+
+  local perm="$REPO_ROOT/.vibe-better/permitidos"
+
+  # Os arquivos em que o padrão aparece nas linhas ACRESCENTADAS.
+  arquivos_com() {  # arquivos_com <regex estendida>
+    printf '%s\n' "$d" | awk -v re="$1" '
+      /^\+\+\+ b\// { arq = substr($0, 7); next }
+      /^\+\+\+ / { arq = ""; next }
+      /^\+/ && arq != "" && $0 ~ re { print arq }
+    ' | sort -u
+  }
+
+  # Tira os que o projeto declarou permitir. Mesma leitura do `check`: três campos,
+  # e o motivo é obrigatório — linha sem motivo não permite nada. Se o arquivo de
+  # exceções não existir, nada é permitido, que é o lado certo para falhar.
+  sobrou() {  # sobrou <categoria> <lista de arquivos>
+    printf '%s\n' "$2" | while IFS= read -r a; do
+      [ -n "$a" ] || continue
+      awk -v c="$1" -v f="$a" '
+        /^[[:space:]]*#/ { next }
+        NF >= 3 && $1 == c && $2 == f { achou = 1 }
+        END { exit(achou ? 0 : 1) }
+      ' "$perm" 2>/dev/null && continue
+      printf '%s\n' "$a"
+    done
+  }
+
+  local ab acpf
+  ab="$(arquivos_com 'allow[^:]*:[[:space:]]*if[[:space:]]+true')"
+  [ -n "$ab" ] && ab="$(sobrou banco-aberto "$ab")"
+  if [ -n "$ab" ]; then
+    echo ""
+    echo "  ⚠  ATENÇÃO: você está salvando uma regra que deixa o banco de dados"
+    echo "     ABERTO para qualquer pessoa da internet (allow ... if true)."
+    echo "     O commit foi feito — isto é só um aviso."
+    echo "     Peça à sua IA: \"siga o playbook revisar-firestore\"."
+    echo ""
+  fi
+
+  acpf="$(arquivos_com '[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}')"
+  [ -n "$acpf" ] && acpf="$(sobrou dado-pessoal "$acpf")"
+  if [ -n "$acpf" ]; then
+    echo ""
+    echo "  ⚠  ATENÇÃO: parece haver CPF de pessoa real no que você está salvando."
+    echo "     Dado de pessoa real não deve ficar no projeto, nem para teste."
+    echo "     Peça à sua IA: \"siga o playbook revisar-dados-pessoais\"."
+    echo ""
+  fi
+  return 0
+}
+
+# Se já havia um hook aqui antes de nós, ele continua valendo. Rodamos depois do
+# nosso trabalho e propagamos o veredito dele — um instalador que desliga em
+# silêncio o hook de outra ferramenta é exatamente a falha silenciosa que este
+# projeto existe para não ter, e seria causada por nós.
+#
+# Só no caminho LIMPO: quando bloqueamos, o commit não vai acontecer de jeito
+# nenhum, e rodar a suíte de outra pessoa para nada é só tempo perdido.
+encadear_anterior() {
+  local anterior="$0.antes-do-vibe-better"
+  [ -x "$anterior" ] || return 0
+  "$anterior" "$@" || exit $?
+}
+
+if "$GITLEAKS" protect --staged --redact --no-banner --exit-code 1 \
+     --report-path "$REPORT" >/dev/null 2>&1; then
+  avisos_nao_bloqueantes || true
+  encadear_anterior "$@"
+  exit 0
+fi
+
+# Contador LOCAL de bloqueios. É a métrica que mais importa no relatório — a
+# única que prova que a ferramenta *evitou* um incidente, e não apenas que foi
+# instalada.
+#
+# Nada de rede aqui, de propósito, e agora não há nem para onde: este código roda
+# em TODO commit, e uma chamada HTTP no caminho do commit significa esperar o
+# tempo limite quando a VPN cai ou o wifi oscila. Hook lento é hook desinstalado —
+# e aí a proteção que importa vai junto.
+CONTADOR="$REPO_ROOT/.vibe-better/bloqueios"
+{
+  n=0
+  [ -f "$CONTADOR" ] && n="$(tr -cd '0-9' < "$CONTADOR" 2>/dev/null)"
+  [ -n "$n" ] || n=0
+  printf '%s\n' "$((n + 1))" > "$CONTADOR"
+} 2>/dev/null || true
+
+# E o EVENTO, com detalhe, no histórico local.
+#
+# Antes este detalhe era jogado no lixo: o `last-block.json` tem arquivo, linha e
+# regra de cada bloqueio, ele era usado para imprimir a mensagem abaixo e depois
+# sobrescrito no bloqueio seguinte. Só o contador sobrevivia, porque só um número
+# caberia na telemetria. Sem telemetria, o detalhe pode ficar — e "você foi
+# bloqueado 6 vezes, nestes arquivos, nestes dias" é uma conversa
+# completamente diferente de "6".
+#
+# Valor de segredo NÃO entra: o relatório do gitleaks nasce com `--redact`, e daqui
+# saem apenas o caminho e a linha.
+{
+  arqs="$(awk '
+    /"StartLine"/ { ln = $0; gsub(/[^0-9]/, "", ln) }
+    /"File"/ {
+      f = $0
+      sub(/^[[:space:]]*"File":[[:space:]]*"/, "", f)
+      sub(/",?[[:space:]]*$/, "", f)
+      gsub(/[^A-Za-z0-9._\/-]/, "", f)
+      if (f != "") { if (n++) printf ","; printf "{\"a\":\"%s\",\"l\":%s}", f, (ln == "" ? 0 : ln) }
+    }
+    END { if (!n) printf "" }
+  ' "$REPORT" 2>/dev/null)"
+  printf '{"ev":"bloqueio","em":"%s","onde":[%s]}\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$arqs" \
+    >> "$REPO_ROOT/.vibe-better/historico.jsonl"
+} 2>/dev/null || true
+
+cat <<'MSG'
+
+  ╭──────────────────────────────────────────────────────────────╮
+  │  🛑  COMMIT BLOQUEADO — possível senha ou chave no código     │
+  ╰──────────────────────────────────────────────────────────────╯
+
+  ONDE ESTÁ O PROBLEMA:
+MSG
+
+# O dado que a pessoa precisa é arquivo + linha. Extraímos do relatório em vez
+# de despejar a saída bruta do gitleaks, que é ilegível para quem não é dev.
+if [ -f "$REPORT" ]; then
+  # No JSON do gitleaks, "StartLine" aparece antes de "File" dentro do mesmo
+  # achado. Guardamos a linha e imprimimos o par quando o arquivo aparece —
+  # mais estável que depender da ordem completa das chaves.
+  LOCAIS="$(awk '
+    /"StartLine"/ { ln = $0; gsub(/[^0-9]/, "", ln) }
+    /"File"/ {
+      f = $0
+      sub(/^[[:space:]]*"File":[[:space:]]*"/, "", f)
+      sub(/",?[[:space:]]*$/, "", f)
+      printf "    %s  (linha %s)\n", f, ln
+    }
+  ' "$REPORT" 2>/dev/null | sort -u)"
+  N_LOCAIS="$(printf '%s\n' "$LOCAIS" | grep -c . || true)"
+  printf '%s\n' "$LOCAIS" | head -30
+  # Corte que não se anuncia manda a pessoa corrigir 30, commitar e ser barrada
+  # de novo sem entender por quê. Só aparece quando corta: aviso que sai sempre
+  # deixa de ser lido, e este texto já é longo.
+  if [ "${N_LOCAIS:-0}" -gt 30 ]; then
+    printf '    ... e mais %s local(is). São %s no total.\n' \
+      "$(( N_LOCAIS - 30 ))" "$N_LOCAIS"
+  fi
+else
+  printf '    (não consegui gerar o detalhe — rode: %s\n' "$GITLEAKS protect --staged)"
+fi
+
+cat <<'MSG'
+
+
+  O QUE FAZER:
+
+  1. Abra o arquivo indicado e remova a senha/chave de dentro dele.
+  2. Coloque o valor em um arquivo chamado  .env  (que já está protegido).
+  3. Tente commitar de novo.
+
+  NÃO SABE O QUE FAZER?
+  Copie o texto abaixo e cole na sua IA, aqui nesta pasta:
+
+.......................................................................
+Meu commit foi bloqueado pelo Vibe Better: há uma senha ou chave escrita
+dentro do código. Siga o playbook .vibe-better/playbooks/limpar-segredo.md,
+corrija, e me explique em português simples o que você mudou. Não altere
+mais nada além disso.
+.......................................................................
+
+  ⚠  Não use "--no-verify" para pular esta checagem. Uma vez que a chave
+     entra no histórico do git, tirá-la de lá é bem mais trabalhoso.
+
+MSG
+exit 1

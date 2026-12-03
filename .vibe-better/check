@@ -1,0 +1,1096 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Vibe Better — verificação
+# Gerado automaticamente. Não edite: será sobrescrito no próximo update.
+# =============================================================================
+# Rode:  bash .vibe-better/check
+#
+# Só entra aqui o que é MECÂNICO: verificável por padrão de texto, sem
+# julgamento e sem IA. Se um teste puder dar resposta diferente para o mesmo
+# projeto, ele não pertence a este arquivo — pertence a um playbook.
+#
+# O objetivo é não depender de a pessoa saber o que perguntar. Os playbooks
+# cobrem o resto, mas só rodam quando alguém pede; este roda igual sempre.
+#
+# Saída: 0 se não houver item GRAVE, 1 se houver.
+# =============================================================================
+
+set -u
+
+# --silencioso: verifica e grava o histórico, sem escrever nada na tela. Quem usa
+# é o gerador de relatório, que roda a verificação antes de montar o HTML e não
+# quer despejar a saída dela no meio do caminho.
+#
+# A supressão é feita com `exec` no descritor, e não filtrando cada printf de
+# propósito: são dezenas de pontos de saída, e um único esquecido apareceria na
+# tela de quem não pediu. Redirecionar o descritor não tem como deixar passar.
+SILENCIOSO=0
+# --de <slug>: QUEM pediu esta verificação. Vai para o histórico local e é o que
+# permite, depois, saber se as rules estão sendo obedecidas — e qual dos playbooks
+# alguém usa de verdade. Sem isto, "a IA roda o check" é opinião.
+#
+# Allowlist, e não texto livre: o valor entra no histórico, que é lido por outra
+# IA na hora de escrever o relatório. Slug inventado ali seria conteúdo vindo de
+# fora numa lista de fatos que o relatório trata como verdade.
+DE=""
+prox_de=0
+for arg in "$@"; do
+  if [ "$prox_de" = 1 ]; then
+    case "$arg" in
+      fim-de-tarefa|antes-de-publicar|revisar-tudo|relatorio|instalacao) DE="$arg" ;;
+    esac
+    prox_de=0
+    continue
+  fi
+  case "$arg" in
+    --silencioso) SILENCIOSO=1 ;;
+    --de)         prox_de=1 ;;
+    --de=*)       a="${arg#--de=}"
+                  case "$a" in
+                    fim-de-tarefa|antes-de-publicar|revisar-tudo|relatorio|instalacao) DE="$a" ;;
+                  esac ;;
+  esac
+done
+[ "$SILENCIOSO" = 1 ] && exec >/dev/null
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT="$(pwd)"
+cd "$ROOT" || exit 1
+VB="$ROOT/.vibe-better"
+
+GRAVES=0
+AVISOS=0
+
+# Categorias e achados desta execução. Ficam nesta máquina: alimentam a tela
+# agora e o histórico local depois. Nada disto viaja para servidor nenhum.
+CATEGORIAS=""
+
+# O SAL MORREU AQUI, e vale saber por quê antes de alguém reintroduzi-lo.
+#
+# Havia 256 bits de sal em ~/.config/vibe-better/salt, e cada achado era
+# identificado por sha256(sal|categoria|caminho), truncado. Toda essa maquinaria
+# existia por um motivo único: o servidor recebia o identificador, e hash de
+# caminho sem sal é trivialmente reversível — o espaço de caminhos é pequeno e
+# adivinhável (.env, src/config.js, firestore.rules), e um dicionário de algumas
+# centenas de entradas recuperaria quase todos.
+#
+# Sem servidor recebendo nada, o identificador natural de um achado é o CAMINHO
+# LITERAL. Mais simples, mais útil no relatório, e uma dependência de hash a
+# menos. É o caso raro em que remover uma proteção é correto: ela protegia contra
+# um risco que deixou de existir.
+# Quais linhas de uma lista de sementes são CAMINHO. Era código de dentro do
+# `marcar`, e virou função porque a supressão precisa da mesma resposta: se ela
+# reimplementasse "isto parece caminho?", as duas divergiriam no primeiro detector
+# novo, e a divergência apareceria como exceção que a pessoa escreveu e não pega.
+caminhos_de() {  # caminhos_de <categoria> <sementes>
+  printf '%s\n' "${2:-}" | while IFS= read -r sem; do
+    # Fora linha vazia, indentada (é o trecho casado pelo grep) e prosa.
+    case "$sem" in
+      ''|' '*|'\t'*) continue ;;
+    esac
+    # Só o primeiro campo: o detalhe traz "arquivo (linha 12)" ou
+    # "arquivo (3 ocorrências)", e o número muda a cada edição. O identificador
+    # tem de sobreviver a alguém acrescentar uma linha acima do problema.
+    sem="${sem%% *}"
+    # Tem de parecer caminho: só os caracteres de um caminho, e com ponto ou
+    # barra dentro. Sem isto, prosa vira semente.
+    case "$sem" in
+      *[!A-Za-z0-9._/@-]*) continue ;;
+      *.*|*/*) ;;
+      # Sementes que legitimamente NÃO são caminho. A lista é curta de propósito:
+      # sem ela, prosa vira semente e o relatório enche de achado inventado.
+      #
+      # `dependencia-suspeita` entrou porque o achado ali é o NOME DO PACOTE —
+      # `express`, `lodash` —, que não tem ponto nem barra. Sem esta exceção o
+      # relatório saberia que existe dependência fora da trava e não saberia qual,
+      # o que é a metade inútil da informação.
+      *) case "$1" in
+           dependencia-suspeita) ;;
+           *) [ "$sem" = "hook" ] || [ "$sem" = "gitignore" ] || continue ;;
+         esac ;;
+    esac
+    printf '%s\n' "$sem"
+  done
+}
+
+# -----------------------------------------------------------------------------
+# Exceções declaradas pelo projeto — `.vibe-better/permitidos`
+# -----------------------------------------------------------------------------
+# O gitleaks tem `# gitleaks:allow` e os nossos avisos não tinham equivalente:
+# quem tivesse um falso positivo convivia com ele, e aviso que aparece toda vez
+# deixa de ser lido — que é justamente o que esta ferramenta existe para combater.
+#
+# Formato, uma linha por exceção:   categoria  caminho  motivo
+#
+# Arquivo, e não marca na linha, por dois motivos: metade dos nossos achados
+# aponta arquivo sem linha (chave de serviço) ou arquivo que não aceita
+# comentário (CPF num CSV), e num arquivo só as exceções dão para revisar de uma
+# vez. Ele é VERSIONADO de propósito — exceção é decisão do projeto, e quem clona
+# precisa herdar, quem revisa precisa ver.
+#
+# O MOTIVO é obrigatório, e a obrigação é mecânica: linha com menos de três campos
+# não suprime nada. Exceção sem motivo é exceção esquecida, e daqui a seis meses
+# ninguém sabe se ainda vale.
+#
+# SÓ AVISO É SUPRIMÍVEL. Item grave é "não publique ainda"; se for falso positivo,
+# a saída é o playbook, não um silenciador. A dívida registrada era sobre o aviso
+# não bloqueante, e é onde ela fica.
+#
+# E supressão não é desaparecimento: o que foi suprimido é contado na tela e vai
+# para o histórico COM o motivo, então aparece no relatório que alguém entrega.
+PERMITIDOS="$VB/permitidos"
+SUPRIMIDOS=""
+N_SUPRIMIDOS=0
+
+permitido() {  # permitido <categoria> <caminho>  -> imprime o motivo, ou falha
+  [ -s "$PERMITIDOS" ] || return 1
+  awk -v c="$1" -v a="$2" '
+    /^[[:space:]]*#/ { next }
+    NF >= 3 && $1 == c && $2 == a {
+      m = $0
+      sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", m)
+      print m; achou = 1; exit
+    }
+    END { exit(achou ? 0 : 1) }
+  ' "$PERMITIDOS"
+}
+
+# Só suprime quando TODOS os caminhos daquele achado estão permitidos. Suprimir
+# um achado que cita cinco arquivos porque um deles foi liberado esconderia os
+# outros quatro — e o motivo escrito valeria para um caso e calaria outros.
+tudo_permitido() {  # tudo_permitido <categoria> <sementes>
+  local caminhos c m n=0 acc=""
+  [ -n "${1:-}" ] || return 1
+  caminhos="$(caminhos_de "$1" "${2:-}")"
+  [ -n "$caminhos" ] || return 1
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    m="$(permitido "$1" "$c")" || return 1
+    acc="$acc$1	$c	$m
+"
+    n=$((n + 1))
+  done <<FIM
+$caminhos
+FIM
+  [ "$n" -gt 0 ] || return 1
+  SUPRIMIDOS="$SUPRIMIDOS$acc"
+  N_SUPRIMIDOS=$((N_SUPRIMIDOS + n))
+  return 0
+}
+
+marcar() {  # marcar <categoria> <gravidade> [sementes, uma por linha]
+  CATEGORIAS="$CATEGORIAS$1:$2
+"
+  caminhos_de "$1" "${3:-projeto}" | while IFS= read -r sem; do
+    printf '%s\t%s\n' "$1" "$sem"
+  done >> "$VB/.achados" 2>/dev/null
+}
+
+# Teto das SEMENTES que vão para o histórico — alto de propósito, e separado do
+# teto da TELA.
+#
+# São duas finalidades que viviam na mesma variável: a tela mostra uma AMOSTRA
+# (parede de texto no terminal não ajuda ninguém), e o histórico guarda o
+# REGISTRO. Enquanto foram a mesma lista, o relatório contava os 10 da amostra e
+# publicava esse número como "achados em aberto" — teto apresentado como total,
+# que é exatamente o erro evitado de propósito na tela algumas centenas de linhas
+# abaixo. Medido: projeto com 65 arquivos vazando reportava 10.
+#
+# Quando mesmo este teto morder, a categoria fica marcada e o relatório mostra
+# "N+" em vez de um total que não é total.
+TETO_SEMENTES=60
+CORTADAS=""
+SEMENTES=""
+
+# Preenche $SEMENTES em vez de imprimir, DE PROPÓSITO: chamada dentro de $( ) ela
+# rodaria em subshell e a marca de corte morreria junto — o mesmo tipo de falha
+# silenciosa que esta função existe para corrigir.
+limitar_sementes() {  # limitar_sementes <categoria> <lista>
+  local n
+  n="$(printf '%s\n' "$2" | grep -c . || true)"
+  if [ "${n:-0}" -gt "$TETO_SEMENTES" ]; then
+    CORTADAS="$CORTADAS$1
+"
+  fi
+  SEMENTES="$(printf '%s\n' "$2" | head -"$TETO_SEMENTES")"
+}
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  R=$'\033[31m'; Y=$'\033[33m'; G=$'\033[32m'; D=$'\033[2m'; B=$'\033[1m'; Z=$'\033[0m'
+else
+  R=''; Y=''; G=''; D=''; B=''; Z=''
+fi
+
+# Separado da cor de propósito: NO_COLOR pede saída sem cor, não saída sem
+# animação. Quem não pode receber \r é o destino que não é terminal — pipe,
+# arquivo de log, ou a saída colada num chat de IA, onde o escape vira lixo.
+if [ -t 1 ]; then TTY=1; else TTY=0; fi
+# Apaga a linha atual e volta ao início. Fora do terminal, não faz nada.
+limpar_linha() { [ "$TTY" = "1" ] && printf '\r\033[2K'; return 0; }
+
+# Os achados são acumulados e só impressos no fim, agrupados por gravidade.
+# A ordem em que os testes rodam é escolhida por custo (o gitleaks é o mais
+# lento e fica por último); a ordem em que a pessoa LÊ tem de ser por gravidade.
+# Sem isso, um item grave aparece no meio de avisos e se perde.
+G_BUF=""
+A_BUF=""
+
+# Formata um achado. O detalhe é indentado, e linha vazia não leva espaço à
+# direita — saída limpa importa porque isto vai ser colado num chat de IA.
+formatar() {  # formatar <marcador> <título> <detalhe> <o que fazer>
+  printf '\n  %s  %s%s%s\n' "$1" "$B" "$2" "$Z"
+  [ -n "${3:-}" ] && printf '%s\n' "$3" | sed -e 's/^/              /' -e 's/[[:space:]]*$//'
+  [ -n "${4:-}" ] && printf '              %s→ %s%s\n' "$D" "$4" "$Z"
+}
+
+grave() {  # grave <título> <detalhe> <o que fazer> [categoria] [sementes]
+  GRAVES=$((GRAVES+1))
+  [ -n "${4:-}" ] && marcar "$4" grave "${5:-${2:-projeto}}"
+  G_BUF="$G_BUF$(formatar "$R🛑 GRAVE$Z " "$1" "${2:-}" "${3:-}")
+"
+}
+
+aviso() {  # aviso <título> <detalhe> <o que fazer> [categoria] [sementes]
+  # Permitido pelo projeto: sai da lista de pendências e entra na contagem de
+  # suprimidos. Não conta como aviso, não vai para `categorias`, e não some — o
+  # motivo viaja para o histórico e reaparece no relatório.
+  #
+  # A linha de STATUS acima desta (o `atencao`) continua saindo, e é de propósito:
+  # a categoria nunca fica muda, senão a pessoa não tem como notar que declarou
+  # uma exceção ampla demais. O que a supressão tira é a PRESSÃO — o bloco ⚠, a
+  # contagem e o peso no veredito. E logo abaixo da linha de status entra o
+  # motivo, para que o "em 1 arquivo" não seja lido como pendência.
+  if tudo_permitido "${4:-}" "${5:-${2:-projeto}}"; then
+    printf '%s' "$SUPRIMIDOS" | awk -F'\t' -v d="$D" -v z="$Z" '
+      $3 != "" { printf "      %spermitido: %s%s\n", d, $3, z }' | tail -1
+    return 0
+  fi
+  AVISOS=$((AVISOS+1))
+  [ -n "${4:-}" ] && marcar "$4" aviso "${5:-${2:-projeto}}"
+  A_BUF="$A_BUF$(formatar "$Y⚠ ATENÇÃO$Z" "$1" "${2:-}" "${3:-}")
+"
+}
+
+# Cada verificação imprime UMA linha, sempre — inclusive quando passa e quando
+# não se aplica àquele projeto.
+#
+# A versão anterior só falava quando achava alguma coisa. Num projeto limpo isso
+# dava três linhas, e a leitura óbvia era "esta ferramenta não verificou nada" —
+# reclamação real de quem usou. Para uma ferramenta de segurança essa leitura
+# custa duas vezes: a pessoa deixa de rodar, e quando roda não confia no que leu.
+#
+# O resultado à direita é o que muda de projeto para projeto. É ele que mostra
+# que houve trabalho: "nada encontrado (42 arquivos)" diz muito mais que "✓".
+LARG=30
+linha() {  # linha <marcador> <nome> <resultado>
+  local nome="$2" pad=$(( LARG - ${#2} )) pontos=""
+  [ "$pad" -lt 1 ] && pad=1
+  while [ "$pad" -gt 0 ]; do pontos="$pontos."; pad=$((pad-1)); done
+  printf '  %s %s %s%s%s %s\n' "$1" "$nome" "$D" "$pontos" "$Z" "$3"
+}
+
+bom()     { linha "$G✓$Z" "$1" "$2"; }
+ruim()    { linha "$R✗$Z" "$1" "$R$2$Z"; }
+atencao() { linha "$Y!$Z" "$1" "$Y$2$Z"; }
+# "Não se aplica" é informação, não omissão: projeto sem Firestore precisa saber
+# que a verificação existe e que passou longe dele, não ficar sem a linha.
+vazio()   { linha "$D-$Z" "$1" "$D$2$Z"; }
+
+# "1 item grave" / "2 itens graves". Detalhe bobo, mas a saída é lida por quem
+# não é técnico, e "1 item(ns) grave(s)" soa como erro de programa.
+itens() { [ "$1" = "1" ] && printf '1 item' || printf '%s itens' "$1"; }
+ocorr() { [ "$1" = "1" ] && printf '1 ocorrência' || printf '%s ocorrências' "$1"; }
+arqs()  { [ "$1" = "1" ] && printf '1 arquivo' || printf '%s arquivos' "$1"; }
+
+# Prompt pronto para colar. Vem SEM indentação de propósito: assim a pessoa
+# seleciona com o mouse e não leva espaços de sobra junto. As linhas de pontos
+# delimitam o que copiar — sem elas, quem não é técnico não sabe onde começa.
+prompt_ia() {  # prompt_ia <primeira frase>
+  printf '\n  %sNÃO SABE O QUE FAZER? Copie o texto abaixo e cole na sua IA:%s\n\n' "$B" "$Z"
+  printf '.......................................................................\n'
+  printf '%s\n' "$1"
+  printf 'Siga os playbooks indicados em cada item. Me explique em português\n'
+  printf 'simples o que você mudou, e não altere mais nada além disso.\n'
+  printf 'Segue a saída completa da verificação:\n'
+  printf '.......................................................................\n'
+  printf '  %s(depois de colar o texto, cole também tudo o que apareceu acima)%s\n\n' "$D" "$Z"
+}
+
+# Arquivos de texto do projeto, sem as pastas que não são código nosso.
+arquivos_do_projeto() {
+  find . -type f \
+    ! -path './.git/*' ! -path './.vibe-better/*' \
+    ! -path './node_modules/*' ! -path './vendor/*' \
+    ! -path './dist/*' ! -path './build/*' ! -path './.next/*' \
+    ! -path './__pycache__/*' ! -path './.venv/*' ! -path './venv/*' \
+    -size -2M 2>/dev/null | sed 's|^\./||'
+}
+# O "./" sai aqui, na origem: é o caminho que a pessoa digita e que a IA espera
+# receber quando a saída for colada num chat. Continua válido para grep e find.
+
+# Uma única varredura do disco, reaproveitada pelas verificações 2, 4 e 6. Antes
+# eram três `find` completos; e o total também vira informação de tela.
+rm -f "$VB/.achados" 2>/dev/null
+ARQS="$(arquivos_do_projeto)"
+N_ARQS="$(printf '%s' "$ARQS" | grep -c . 2>/dev/null || printf '0')"
+
+printf '\n  %sVibe Better%s %s· verificação%s\n' "$B" "$Z" "$D" "$Z"
+printf '  %s%s%s\n' "$D" "$ROOT" "$Z"
+printf '  %s%s arquivos · %s%s\n' "$D" "$N_ARQS" "$(date '+%d/%m às %H:%M')" "$Z"
+printf '\n'
+
+# -----------------------------------------------------------------------------
+# 1 · A proteção está de pé?
+# -----------------------------------------------------------------------------
+# Primeiro de propósito: "achei que estava protegido e não estava" é a pior
+# falha possível para este público, e é invisível por natureza.
+# MOTIVO distingue as causas, que são bem diferentes entre si e pedem conversas
+# diferentes com a pessoa. Sem isso a tela e o relatório só sabem dizer
+# "desligado", e quem for cobrar reativação cobra do jeito errado — na maioria dos
+# casos a pessoa não fez nada de errado.
+HOOK_OK=1
+MOTIVO=""
+[ -f "$ROOT/.githooks/pre-commit" ] || { HOOK_OK=0; MOTIVO="sem-arquivo"; }
+
+# CRLF no hook — a quinta causa, e a mais traiçoeira de todas.
+#
+# No Windows, um arquivo com quebra de linha `\r\n` na primeira linha faz o
+# `#!/usr/bin/env bash` virar `bash\r`, que não existe como programa. O git tenta
+# executar, falha, e **não avisa**: o commit passa. Instalação com sucesso
+# reportado, proteção nenhuma — exatamente o que este projeto existe para não ter.
+#
+# Como isso chega num hook que nós escrevemos com LF: `core.autocrlf=true` é o
+# padrão do Git for Windows, e quem CLONA o repositório recebe `.githooks/` com
+# CRLF na checagem. Ou seja, o hook não nasce quebrado — ele quebra na máquina de
+# quem clonou, sem ninguém tocar em nada.
+#
+# Detectar custa uma linha e transforma silêncio em mensagem. Fica antes das
+# outras causas porque um hook com CRLF *existe* e *está configurado*: sem esta
+# verificação, o check diria "proteção de pé" com toda a convicção.
+if [ "$HOOK_OK" = "1" ] && head -1 "$ROOT/.githooks/pre-commit" 2>/dev/null | grep -q $'\r'; then
+  HOOK_OK=0; MOTIVO="crlf"
+fi
+# O instalador grava o caminho relativo (".githooks"), mas aceitamos as duas
+# formas: alguém pode ter configurado à mão com caminho absoluto, e reprovar uma
+# instalação boa aqui seria pior que o problema — manda a pessoa reinstalar sem
+# necessidade e ensina a ignorar o aviso.
+HP="$(git config --get core.hooksPath 2>/dev/null || true)"
+case "$HP" in
+  .githooks|./.githooks|"$ROOT/.githooks") ;;
+  "")
+    # `core.hooksPath` é config LOCAL: não viaja num clone. A pasta .githooks/ é
+    # versionada e chega, mas o apontamento não — então quem clonou o projeto
+    # noutra máquina cai aqui sem ter feito nada errado. É a causa mais comum.
+    HOOK_OK=0; [ -n "$MOTIVO" ] || MOTIVO="sem-config" ;;
+  *)
+    # Outro gerenciador de hooks assumiu. husky, lefthook e o pre-commit do
+    # Python todos gravam core.hooksPath, e ao fazer isso DESLIGAM o nosso sem
+    # dizer nada a ninguém. É o modo de falha mais traiçoeiro dos quatro.
+    HOOK_OK=0; MOTIVO="outro-gerenciador" ;;
+esac
+
+GITLEAKS=""
+[ -x "$VB/bin/gitleaks" ] && GITLEAKS="$VB/bin/gitleaks"
+# `.exe` no Windows: sem isto o check diz "detector ausente" com o detector no lugar.
+[ -n "$GITLEAKS" ] || { [ -x "$VB/bin/gitleaks.exe" ] && GITLEAKS="$VB/bin/gitleaks.exe"; }
+[ -z "$GITLEAKS" ] && command -v gitleaks >/dev/null 2>&1 && GITLEAKS="$(command -v gitleaks)"
+
+# As duas metades falham por motivos diferentes e se consertam do mesmo jeito,
+# mas juntá-las numa mensagem só fazia o `check` dizer "o hook não está
+# funcionando" quando o hook estava perfeito e só faltava o gitleaks. Mentir
+# sobre qual peça quebrou manda a pessoa (e a IA) procurar no lugar errado.
+if [ "$HOOK_OK" = "1" ] && [ -n "$GITLEAKS" ]; then
+  bom "Bloqueio de senha no commit" "ativo"
+else
+  if [ "$HOOK_OK" = "0" ]; then
+    case "$MOTIVO" in
+      outro-gerenciador)
+        QUAL="Outro sistema de hooks assumiu este projeto — o git está
+apontando para \"$HP\" em vez de .githooks.
+
+Isso acontece ao instalar husky, lefthook ou o pre-commit do Python:
+eles gravam a mesma configuração e desligam o nosso sem avisar."
+        RES="outro gerenciador assumiu" ;;
+      sem-config)
+        QUAL="A pasta .githooks existe, mas o git não está apontando para ela.
+É o que acontece ao clonar o projeto noutra máquina: a pasta viaja
+junto, a configuração não. Você não fez nada errado."
+        RES="falta apontar o git" ;;
+      crlf)
+        # A mensagem tem de dar o comando: "arquivo com terminação de linha
+        # errada" não é instrução para este público, e o conserto é uma linha.
+        QUAL="O arquivo do bloqueio está com as quebras de linha do Windows,
+e por causa disso o git não consegue executá-lo. Ele tenta, falha,
+e NÃO avisa — o commit passa como se estivesse tudo bem.
+
+Costuma acontecer ao clonar o projeto no Windows. Você não fez nada
+errado. Para consertar, cole isto aqui nesta pasta:
+
+    git config core.autocrlf input
+    rm .githooks/pre-commit && git checkout .githooks/pre-commit"
+        RES="quebra de linha do Windows" ;;
+      *)
+        QUAL="O arquivo do hook não está mais na pasta .githooks."
+        RES="o hook foi removido" ;;
+    esac
+  else
+    QUAL="O hook está instalado, mas o detector de senhas (gitleaks) não.
+Sem ele o hook deixa o commit passar — de propósito, para não travar
+o seu trabalho — e nada é verificado."
+    RES="falta o detector (gitleaks)"
+    MOTIVO="sem-gitleaks"
+  fi
+  # A AÇÃO depende do motivo, e a diferença é grande para quem está lendo.
+  #
+  # "Rode o instalador de novo" custa abrir a página, entrar com a conta e copiar
+  # um comando que vale 30 minutos. Para quem CLONOU um projeto já protegido, isso
+  # é caro e desnecessário: os arquivos já estão aqui, falta apontar o git — e o
+  # `git vibeinit` faz exatamente isso em dois segundos, sem rede e sem token,
+  # porque ele é global e usa a cópia guardada na máquina.
+  #
+  # Só oferecemos esse caminho se a cópia global existir de fato. Mandar rodar um
+  # comando que não vai funcionar é pior que mandar o caminho longo.
+  ACAO="rode o instalador de novo para restaurar a proteção"
+  if [ "$MOTIVO" = "sem-config" ]; then
+    GLOBAL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-better"
+    if [ -f "$GLOBAL_DIR/install.sh" ]; then
+      ACAO="rode  git vibeinit  aqui nesta pasta (2 segundos, sem precisar da página)"
+    else
+      ACAO="rode o instalador de novo — é o mesmo comando da página"
+    fi
+  fi
+  ruim "Bloqueio de senha no commit" "$RES"
+  grave "O bloqueio de senha no commit NÃO está funcionando." \
+"$QUAL
+
+Você pode commitar uma senha sem ser avisado. Isso não dá erro:
+falha em silêncio, e é por isso que está no topo desta lista." \
+"$ACAO" "protecao-desligada" "hook"
+fi
+
+# Idade desta instalação.
+#
+# O valor da ferramenta está nas regras, e as regras melhoram. Mas atualizar exige
+# a pessoa LEMBRAR de atualizar, e ninguém lembra — o resultado é que quase toda
+# instalação congela na versão do dia em que foi feita. Isso corrói o ativo
+# principal em silêncio, que é a única coisa que este projeto não tolera.
+#
+# A data vem do próprio histórico local: nada é perguntado a servidor nenhum, e por
+# isso o aviso não sabe qual é a versão mais nova — só quanto tempo passou. É menos
+# do que um "há uma atualização disponível", e é o máximo que se pode fazer sem
+# quebrar a promessa. Aviso, nunca grave: versão velha protege; deixar de proteger
+# é outra categoria.
+DESDE=""
+if [ -f "$VB/historico.jsonl" ]; then
+  DESDE="$(grep -oE '"ev":"(instalacao|atualizacao)","em":"[0-9-]{10}' "$VB/historico.jsonl" 2>/dev/null \
+           | tail -1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}')"
+fi
+DIAS=""
+if [ -n "$DESDE" ]; then
+  if a="$(date -u -d "$DESDE" +%s 2>/dev/null)" || a="$(date -u -j -f '%Y-%m-%d' "$DESDE" +%s 2>/dev/null)"; then
+    DIAS=$(( ( $(date -u +%s) - a ) / 86400 ))
+  fi
+fi
+if [ -n "$DIAS" ] && [ "$DIAS" -ge 90 ]; then
+  atencao "Idade das regras" "$DIAS dias sem atualizar"
+  aviso "As regras deste projeto têm $DIAS dias." \
+"Elas melhoram com o tempo, e atualizar não apaga nada do que você
+escreveu — só troca a parte que o Vibe Better gerencia." \
+"rode  git vibeupdate  para ver como pegar a versão nova" "regras-velhas"
+elif [ -n "$DIAS" ]; then
+  bom "Idade das regras" "$DIAS dia(s) — em dia"
+else
+  # Sem data no histórico não dá para dizer a idade — mas SUMIR da tela é a pior
+  # resposta possível. Verificação que não imprime nada parece verificação que não
+  # rodou, e é a armadilha que este projeto já tem escrita: por isso TODA
+  # verificação imprime a sua linha, inclusive quando não se aplica.
+  #
+  # E o silêncio caía justamente em quem instalou antes de o evento de instalação
+  # existir — a população mais velha, que é a que mais precisa do empurrão.
+  vazio "Idade das regras" "sem data de instalação no histórico"
+fi
+
+if [ -f "$ROOT/.gitignore" ] && grep -q '>>> vibe-better' "$ROOT/.gitignore" 2>/dev/null; then
+  bom "Proteção do .gitignore" "ativa"
+else
+  ruim "Proteção do .gitignore" "ausente"
+  grave "O .gitignore não tem a proteção do Vibe Better." \
+"Sem ela, arquivos como .env podem entrar no histórico." \
+"rode o instalador de novo" "protecao-desligada" "gitignore"
+fi
+
+# -----------------------------------------------------------------------------
+# 2 · Segredo já versionado
+# -----------------------------------------------------------------------------
+ENVS="$(git ls-files 2>/dev/null | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' || true)"
+if [ -n "$ENVS" ]; then
+  ruim "Arquivo de senhas (.env)" "DENTRO do histórico"
+  grave "Seu arquivo de senhas está dentro do histórico do git." \
+"$ENVS" \
+"o .env nunca deve ser versionado — siga o playbook limpar-segredo" "segredo-versionado"
+else
+  bom "Arquivo de senhas (.env)" "fora do histórico"
+fi
+
+CHAVES="$(git ls-files 2>/dev/null | grep -E 'serviceAccountKey.*\.json|adminsdk.*\.json|service-account.*\.json|credentials\.json' || true)"
+if [ -n "$CHAVES" ]; then
+  ruim "Chave do Google Cloud" "no histórico do git"
+  grave "Uma chave de acesso total ao Google Cloud está no histórico do git." \
+"$CHAVES
+
+Esse arquivo ignora todas as regras de acesso do seu projeto." \
+"apagar não basta: a chave precisa ser REVOGADA no console do Google Cloud" "chave-de-servico"
+else
+  SOLTAS="$(printf '%s\n' "$ARQS" | grep -E 'serviceAccountKey.*\.json|adminsdk.*\.json' || true)"
+  if [ -n "$SOLTAS" ]; then
+    atencao "Chave do Google Cloud" "na pasta, fora do git"
+    aviso "Há uma chave de conta de serviço na pasta do projeto." \
+"$SOLTAS
+
+Ela está fora do git (bom), mas basta um comando errado para entrar." \
+"guarde fora da pasta do projeto" "chave-de-servico"
+  else
+    bom "Chave do Google Cloud" "nenhuma encontrada"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# 3 · Banco aberto (Firebase / Firestore / Storage)
+# -----------------------------------------------------------------------------
+# É o A01 na forma em que ele aparece nesta stack, e o gitleaks não vê nada disso.
+REGRAS="$(printf '%s\n' "$ARQS" | grep -E '\.rules$|firestore\.rules|storage\.rules' || true)"
+if [ -z "$REGRAS" ]; then
+  vazio "Regras de acesso do banco" "não se aplica a este projeto"
+else
+  ABERTO=""
+  ABERTO_ATE=""
+  TESTE=""
+  SO_LOGIN=""
+  SEM_DONO=""
+  for f in $REGRAS; do
+    m="$(grep -nE 'allow[^:]*:[[:space:]]*if[[:space:]]+true' "$f" 2>/dev/null | head -3)"
+    [ -n "$m" ] && ABERTO="$ABERTO$f
+$(printf '%s' "$m" | sed 's/^/  /')
+"
+    # "Modo de teste" tem data de validade. A gravidade depende de a data já ter
+    # passado ou não: enquanto ela está no futuro, o banco está tão aberto quanto
+    # com `if true` — tratar isso como simples aviso subestima o problema.
+    t="$(grep -nE 'request\.time[[:space:]]*<[[:space:]]*timestamp\.date' "$f" 2>/dev/null | head -2)"
+    if [ -n "$t" ]; then
+      d="$(printf '%s' "$t" | sed -n 's/.*timestamp\.date([[:space:]]*\([0-9]\{4\}\)[[:space:]]*,[[:space:]]*\([0-9]\{1,2\}\)[[:space:]]*,[[:space:]]*\([0-9]\{1,2\}\).*/\1 \2 \3/p' | head -1)"
+      if [ -n "$d" ]; then
+        # Comparação numérica em YYYYMMDD: portátil, sem depender de `date -d`.
+        # shellcheck disable=SC2086
+        set -- $d
+        venc="$(printf '%04d%02d%02d' "$1" "$2" "$3")"
+        hoje="$(date +%Y%m%d)"
+        if [ "$venc" -ge "$hoje" ]; then
+          ABERTO_ATE="$ABERTO_ATE$f (liberado até $3/$2/$1)
+"
+        else
+          TESTE="$TESTE$f (o prazo venceu em $3/$2/$1)
+"
+        fi
+      else
+        TESTE="$TESTE$f
+"
+      fi
+    fi
+    if grep -qE 'request\.auth[[:space:]]*!=[[:space:]]*null' "$f" 2>/dev/null \
+       && ! grep -qE 'request\.auth\.uid[[:space:]]*==|/\{uid\}|request\.auth\.token' "$f" 2>/dev/null; then
+      SO_LOGIN="$SO_LOGIN$f
+"
+    fi
+    # A pergunta que faltava: existe DONO?
+    #
+    # A verificação sabia responder "está aberto?" e "só exige login?". Faltava o
+    # caso em que o arquivo de regras não menciona `request.auth` em lugar nenhum,
+    # sem estar escancarado com `if true` — regra que libera por outro critério
+    # qualquer, ou que a IA escreveu copiando um exemplo sem entender.
+    #
+    # Sem isto, um arquivo desses passava calado pelas três condições anteriores e
+    # a linha dizia "com verificação de dono", que é o oposto do que acontece.
+    if ! grep -qE 'request\.auth' "$f" 2>/dev/null \
+       && grep -qE 'allow[[:space:]]+(read|write|get|list|create|update|delete)' "$f" 2>/dev/null; then
+      SEM_DONO="$SEM_DONO$f
+"
+    fi
+  done
+
+  # O rótulo da linha resume o PIOR achado; o detalhe abaixo mantém todos.
+  if [ -n "$ABERTO$ABERTO_ATE" ]; then
+    ruim "Regras de acesso do banco" "aberto para a internet"
+  elif [ -n "$TESTE$SO_LOGIN$SEM_DONO" ]; then
+    atencao "Regras de acesso do banco" "sem verificação de dono"
+  else
+    bom "Regras de acesso do banco" "com verificação de dono"
+  fi
+
+  [ -n "$ABERTO" ] && grave "Seu banco de dados está aberto para qualquer pessoa da internet." \
+"$ABERTO
+Com essa regra, qualquer um lê, altera e apaga todos os dados —
+sem senha, usando só o endereço do site." \
+"peça à sua IA: siga o playbook revisar-firestore" "banco-aberto"
+
+  [ -n "$ABERTO_ATE" ] && grave "Seu banco está aberto ao mundo até a data do \"modo de teste\"." \
+"$ABERTO_ATE
+Até essa data, qualquer pessoa da internet lê e altera todos os
+dados. Depois dela, o app simplesmente para de funcionar." \
+"peça à sua IA: siga o playbook revisar-firestore" "banco-aberto"
+
+  [ -n "$TESTE" ] && aviso "O prazo do \"modo de teste\" das suas regras já venceu." \
+"$TESTE
+Os dados não estão mais abertos, mas o app pode ter parado de
+funcionar sem avisar." \
+"peça à sua IA: siga o playbook revisar-firestore" "banco-aberto"
+
+  [ -n "$SO_LOGIN" ] && aviso "As regras só verificam se a pessoa está logada." \
+"$SO_LOGIN
+Estar logado não é ter permissão: se qualquer um pode se cadastrar
+no seu site, qualquer um passa a ler os dados de todos os outros." \
+"peça à sua IA: siga o playbook revisar-firestore" "banco-aberto"
+
+  [ -n "$SEM_DONO" ] && aviso "As regras liberam acesso sem verificar QUEM está pedindo." \
+"$SEM_DONO
+O arquivo dá permissão de leitura ou escrita e não menciona a
+identidade de quem pede em nenhum lugar. Não está escancarado como
+\"if true\", mas também não há nada garantindo que cada pessoa veja
+só os próprios dados." \
+"peça à sua IA: siga o playbook revisar-firestore" "banco-aberto"
+fi
+
+# -----------------------------------------------------------------------------
+# 4 · Dado de pessoa real dentro do projeto
+# -----------------------------------------------------------------------------
+# Padrão de CPF formatado. Escolhido por ser específico: erra pouco para os dois
+# lados, e é o marcador mais comum de "exportei uma planilha de verdade".
+CPFS="$(printf '%s\n' "$ARQS" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if grep -qE '[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}' "$f" 2>/dev/null; then
+    n="$(grep -cE '[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}' "$f" 2>/dev/null)"
+    printf '%s (%s)\n' "${f#./}" "$(ocorr "$n")"
+  fi
+done)"
+if [ -z "$CPFS" ]; then
+  bom "CPF de pessoa real" "nenhum em $N_ARQS arquivos"
+else
+  atencao "CPF de pessoa real" "em $(arqs "$(printf '%s' "$CPFS" | grep -c .)")"
+  aviso "Encontrei o que parece ser CPF de pessoa real no projeto." \
+"$CPFS
+
+Dado de pessoa real não deve ficar no projeto, nem para teste.
+Se isso veio de uma planilha da empresa, é assunto do Jurídico & DPO." \
+"peça à sua IA: siga o playbook revisar-dados-pessoais" "dado-pessoal"
+fi
+
+# -----------------------------------------------------------------------------
+# 5 · Varredura de senha na pasta toda
+# -----------------------------------------------------------------------------
+# Por último porque é o mais lento. O hook só olha o que está sendo commitado;
+# aqui olhamos o que já está na pasta, inclusive o que nunca foi commitado.
+if [ -z "$GITLEAKS" ]; then
+  # Já reportado como GRAVE na verificação 1; aqui a linha existe só para a
+  # lista não ter um buraco silencioso, que é o que faria parecer que ela rodou.
+  vazio "Senha escrita no código" "não verificado (sem gitleaks)"
+else
+  REL="$VB/check-scan.json"
+  # É a verificação mais lenta da lista. Sem esta linha, o terminal fica parado
+  # no fim da execução e dá a impressão de ter travado bem no último passo.
+  [ "$TTY" = "1" ] && printf '  %s… lendo %s arquivos%s' "$D" "$N_ARQS" "$Z"
+  if "$GITLEAKS" detect --no-git --source . --redact --no-banner \
+       --exit-code 1 --report-path "$REL" >/dev/null 2>&1; then
+    limpar_linha
+    bom "Senha escrita no código" "nada em $N_ARQS arquivos"
+  else
+    limpar_linha
+    # O .env NÃO é achado desta verificação, e ignorar isso foi um defeito real.
+    #
+    # A ferramenta manda, com todas as letras, guardar o segredo no .env: está na
+    # mensagem do hook ("coloque o valor em um arquivo chamado .env, que já está
+    # protegido"). Varrer a pasta e acusar o .env por ter segredo dentro é acusar
+    # a pessoa de ter seguido a instrução — e uma ferramenta de segurança que
+    # contradiz o próprio conselho perde a única coisa que a sustenta.
+    #
+    # Quem é dona do .env é a verificação 2, e ela faz a pergunta certa: ele está
+    # DENTRO do histórico do git? Se está, é grave lá. Se não está, está no lugar
+    # onde deveria estar. Sem esta exclusão os dois disparavam juntos no caso
+    # versionado, e um erro só aparecia como "2 itens graves" em duas categorias.
+    #
+    # A exceção são os arquivos de EXEMPLO: a verificação 2 os ignora de
+    # propósito (eles nascem para ser versionados), então ninguém mais olharia
+    # para eles — e chave de verdade dentro de um .env.example é vazamento com
+    # entrega em domicílio.
+    ONDE_TODOS="$(awk '
+      /"StartLine"/ { ln = $0; gsub(/[^0-9]/, "", ln) }
+      /"File"/ { f = $0
+        sub(/^[[:space:]]*"File":[[:space:]]*"/, "", f); sub(/",?[[:space:]]*$/, "", f)
+        base = f; sub(/^.*\//, "", base)
+        if (base ~ /^\.env($|\.)/ && base !~ /^\.env\.(example|sample|template|dist|model)$/) next
+        printf "%s (linha %s)\n", f, ln }
+    ' "$REL" 2>/dev/null | sort -u)"
+    ONDE="$(printf '%s\n' "$ONDE_TODOS" | head -10)"
+
+    if [ -z "$ONDE" ]; then
+      # Sobrou nada depois de tirar o .env: o gitleaks achou, mas achou onde é
+      # para achar. Reportar "bom" aqui não é maquiagem — é a verificação 2 que
+      # responde por esse arquivo, e ela já respondeu.
+      bom "Senha escrita no código" "nada fora do .env"
+    else
+      # Sem número aqui de propósito: o `head -10` acima corta a AMOSTRA da tela,
+      # então qualquer contagem tirada dela viraria um teto ("10") apresentado
+      # como total. Quem mostra o tamanho real do estrago é o bloco de detalhe
+      # abaixo — e, no histórico, as sementes, que têm teto próprio e avisam
+      # quando ele morde.
+      ruim "Senha escrita no código" "encontrada — veja abaixo"
+      limitar_sementes segredo-no-codigo "$ONDE_TODOS"
+      grave "Há senha ou chave escrita dentro dos arquivos." \
+"$ONDE" \
+"peça à sua IA: siga o playbook limpar-segredo" "segredo-no-codigo" "$SEMENTES"
+    fi
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# 6 · Chave secreta no lado do cliente
+# -----------------------------------------------------------------------------
+# O gitleaks acha a chave. Ele não julga ONDE ela está — e é onde ela está que
+# separa "descuido" de "catástrofe".
+#
+# Uma chave secreta de pagamento (`sk_live`, `sk_test`) num arquivo que vai para o
+# NAVEGADOR está publicada: qualquer visitante abre as ferramentas de
+# desenvolvedor e a lê. Com uma chave secreta de pagamento, quem a tem emite
+# reembolso, lê a lista de clientes e movimenta dinheiro.
+#
+# É erro clássico de quem monta checkout sem saber o que roda onde — e a IA não
+# avisa, porque o código funciona.
+#
+# Duas condições, e as duas importam: o prefixo `sk_` (não `pk_`, que é público de
+# propósito) e um caminho que vai para o cliente. Sem a segunda, isto viraria uma
+# duplicata ruidosa da verificação 5.
+CAM_CLIENTE='(^|/)(public|static|www|dist|build|assets|src/(app|pages|components|views))/'
+CLI_ACHADOS=""
+if [ -n "$ARQS" ]; then
+  CLI_ACHADOS="$(printf '%s\n' "$ARQS" \
+    | grep -E "$CAM_CLIENTE" \
+    | grep -vE '\.(md|txt|lock|map)$' \
+    | while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        # `-l` e não `-o`: o VALOR da chave não sai daqui. Caminho e linha, nada
+        # mais — a mesma invariante do histórico, pelo mesmo motivo.
+        if grep -qE 'sk_(live|test)_[A-Za-z0-9]{10,}' "$f" 2>/dev/null; then
+          n="$(grep -nE 'sk_(live|test)_[A-Za-z0-9]{10,}' "$f" 2>/dev/null | head -1 | cut -d: -f1)"
+          printf '%s (linha %s)\n' "$f" "${n:-?}"
+        fi
+      done)"
+fi
+if [ -z "$CLI_ACHADOS" ]; then
+  vazio "Chave secreta no navegador" "nenhuma"
+else
+  ruim "Chave secreta no navegador" "encontrada"
+  grave "Há uma chave SECRETA num arquivo que vai para o navegador." \
+"$CLI_ACHADOS
+
+Chave que começa com sk_ é secreta: ela move dinheiro. Num arquivo
+que o navegador baixa, qualquer visitante do site consegue lê-la.
+A chave pública (pk_) é a que pode ficar aí." \
+"troque a chave no painel do provedor AGORA, e peça à sua IA: siga o playbook limpar-segredo" \
+"chave-no-cliente" "$CLI_ACHADOS"
+fi
+
+# -----------------------------------------------------------------------------
+# 8 · Função de nuvem sem teto de instâncias
+# -----------------------------------------------------------------------------
+# Das seis ameaças que este projeto diz combater, a fatura era a única sem
+# detecção nenhuma — e o `antes-de-publicar` afirma que ela é "o incidente mais
+# provável depois do banco aberto". Para este público isso é literal: uma função
+# que se dispara sozinha, ou uma leitura sem limite, roda a noite inteira.
+#
+# O que dá para ver do disco é METADE do problema, e é a metade certa: o
+# `maxInstances`. O orçamento com alerta mora no console da nuvem e nenhuma
+# verificação local alcança — por isso a mensagem cita os dois, e o playbook
+# `antes-de-publicar` continua sendo quem cobra o orçamento.
+#
+# Aviso, nunca grave: função sem teto é risco de conta, não brecha de segurança, e
+# gastar a palavra GRAVE aqui a enfraquece onde ela precisa ser ouvida.
+FUNCS=""
+for d in functions src/functions api; do
+  [ -d "$ROOT/$d" ] || continue
+  FUNCS="$FUNCS$(find "$ROOT/$d" -type f \( -name '*.js' -o -name '*.ts' -o -name '*.py' \) \
+    -not -path '*/node_modules/*' 2>/dev/null)
+"
+done
+SEM_TETO=""
+SEM_TETO_TODOS=""
+if [ -n "$(printf '%s' "$FUNCS" | tr -d '[:space:]')" ]; then
+  SEM_TETO_TODOS="$(printf '%s\n' "$FUNCS" | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    # Só arquivo que REALMENTE define uma função de nuvem entra na conta.
+    grep -qE 'onRequest|onCall|onDocument|onSchedule|functions\.https|functions\.firestore|@functions_framework' "$f" 2>/dev/null || continue
+    grep -qE 'maxInstances|max_instances' "$f" 2>/dev/null && continue
+    printf '%s\n' "${f#$ROOT/}"
+  done)"
+  SEM_TETO="$(printf '%s\n' "$SEM_TETO_TODOS" | head -8)"
+fi
+if [ -z "$(printf '%s' "$FUNCS" | tr -d '[:space:]')" ]; then
+  vazio "Teto de gasto nas funções" "não se aplica a este projeto"
+elif [ -z "$SEM_TETO" ]; then
+  bom "Teto de gasto nas funções" "todas com limite"
+else
+  atencao "Teto de gasto nas funções" "sem limite definido"
+  limitar_sementes sem-teto-de-gasto "$SEM_TETO_TODOS"
+  aviso "Há função de nuvem sem teto de instâncias." \
+"$SEM_TETO
+
+Sem teto, uma função que se chama sozinha — ou um pico de acesso —
+roda sem limite e a conta acompanha. Não é brecha de segurança: é a
+fatura, e ela chega antes de alguém perceber.
+
+Confira também se existe ORÇAMENTO COM ALERTA na sua conta de nuvem.
+Isso não dá para ver daqui: é uma tela do provedor." \
+"peça à sua IA: siga o playbook antes-de-publicar" "sem-teto-de-gasto" "$SEMENTES"
+fi
+
+# -----------------------------------------------------------------------------
+# 7 · Dependência que talvez não exista
+# -----------------------------------------------------------------------------
+# O risco de cadeia de suprimentos que a IA criou: o modelo inventa um nome de
+# pacote plausível, alguém registra aquele nome com código malicioso, e quem não é
+# desenvolvedor instala o que a IA escreveu sem desconfiar.
+#
+# Não temos como consultar o registro sem rede — e o `check` precisa funcionar
+# offline. A aproximação que funciona é comparar com o LOCKFILE: pacote declarado
+# no `package.json` e ausente do lock é pacote que nunca foi instalado com sucesso
+# naquela árvore. É aviso, nunca grave: dependência recém-adicionada e ainda não
+# instalada cai aqui legitimamente, e acusar isso de GRAVE ensinaria a ignorar.
+LOCK=""
+for l in package-lock.json yarn.lock pnpm-lock.yaml; do
+  [ -f "$ROOT/$l" ] && LOCK="$ROOT/$l" && break
+done
+if [ ! -f "$ROOT/package.json" ]; then
+  vazio "Dependências declaradas" "não se aplica a este projeto"
+elif [ -z "$LOCK" ]; then
+  atencao "Dependências declaradas" "sem arquivo de trava"
+  aviso "Este projeto não tem arquivo de trava de dependências." \
+"Sem ele, cada instalação pode trazer versões diferentes das
+bibliotecas — o clássico \"funcionava ontem\" que ninguém explica. E
+sem trava não há como saber se um pacote existe de verdade." \
+"rode a instalação de dependências e commite o arquivo de trava que aparecer" \
+"dependencia-suspeita" "package.json"
+else
+  # Nomes do bloco de dependências, comparados com o que aparece no lock. Extração
+  # em awk porque `jq` não é dependência deste projeto.
+  FALTAM="$(awk '
+    /"(dependencies|devDependencies)"[[:space:]]*:/ { dentro = 1; next }
+    dentro && /^[[:space:]]*\}/ { dentro = 0 }
+    dentro && match($0, /"[^"]+"[[:space:]]*:/) {
+      nome = substr($0, RSTART + 1, RLENGTH - 3)
+      sub(/"[[:space:]]*:?$/, "", nome)
+      if (nome != "") print nome
+    }
+  ' "$ROOT/package.json" 2>/dev/null | LC_ALL=C sort -u | while IFS= read -r pac; do
+    [ -n "$pac" ] || continue
+    grep -qF "\"$pac\"" "$LOCK" 2>/dev/null || grep -qF "$pac@" "$LOCK" 2>/dev/null || printf '%s\n' "$pac"
+  done)"
+  if [ -z "$FALTAM" ]; then
+    bom "Dependências declaradas" "todas na trava"
+  else
+    atencao "Dependências declaradas" "$(printf '%s' "$FALTAM" | grep -c .) fora da trava"
+    aviso "Há biblioteca declarada que não está no arquivo de trava." \
+"$FALTAM
+
+Pode ser só uma dependência recém-adicionada e ainda não instalada.
+Mas também é como aparece um pacote INVENTADO pela IA: o nome parece
+certo, e alguém pode ter registrado aquele nome com código malicioso." \
+"peça à sua IA: siga o playbook revisar-dependencias" \
+"dependencia-suspeita" "$FALTAM"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# Histórico local — nada sai desta máquina
+# -----------------------------------------------------------------------------
+# Aqui havia `reportar()`, que mandava contagem por categoria, motivo e
+# identificadores de achado para `POST /api/reports`, autenticado com uma
+# credencial de longa duração.
+#
+# Agora o mesmo dado — e muito mais — é ANEXADO a um arquivo local. A troca é
+# deliberada: enquanto isso ia para um servidor, o orçamento de privacidade
+# obrigava a mandar só contagem, sem caminho e sem detalhe, porque qualquer coisa
+# além disso seria indefensável. Localmente esse orçamento não existe, e o
+# histórico pode guardar o caminho e a linha de cada achado. Mais fundo e menos
+# invasivo ao mesmo tempo, porque quem decide entregar é a pessoa —
+# `git viberelatorio` gera o HTML, e ela manda para quem quiser.
+#
+# Append-only, uma linha JSON por evento, por três motivos: escrita interrompida
+# perde uma linha em vez de corromper o arquivo; `awk` lê sem `jq`, que não é
+# dependência deste projeto; e histórico é justamente a coisa que não se deve
+# poder reescrever.
+#
+# A INVARIANTE: caminho e linha sim, VALOR DE SEGREDO nunca. O detalhe vem dos
+# relatórios do gitleaks, que já nascem com `--redact`. Há teste em
+# `testes/check.sh` que planta uma chave falsa e afirma que ela não aparece aqui.
+HISTORICO="$VB/historico.jsonl"
+
+registrar_historico() {
+  [ -d "$VB" ] || return 0
+
+  # Contador de commits bloqueados, acumulado pelo hook. Antes era uma FILA: o
+  # check despachava e zerava. Agora ninguém zera — é contagem acumulada deste
+  # projeto, e é a única métrica que prova que a ferramenta EVITOU um incidente.
+  local bloq=0
+  if [ -f "$VB/bloqueios" ]; then
+    bloq="$(tr -cd '0-9' < "$VB/bloqueios" 2>/dev/null)"; [ -n "$bloq" ] || bloq=0
+  fi
+
+  # {"categoria":{"graves":N,"avisos":N}} montado em awk, sem jq.
+  local json_cat
+  #
+  # `cortado` só aparece quando o teto das sementes mordeu naquela categoria. É
+  # campo ADITIVO: linha antiga do histórico simplesmente não o tem, e o relatório
+  # lê a ausência como "não cortou". Histórico é append-only e já existe nas
+  # máquinas instaladas — renomear ou reordenar campo cegaria a leitura do que já
+  # está gravado.
+  json_cat="$(printf '%s' "$CATEGORIAS" | awk -F: -v cortadas="$CORTADAS" '
+    BEGIN { k = split(cortadas, cc, "\n"); for (i = 1; i <= k; i++) if (cc[i] != "") corte[cc[i]] = 1 }
+    $1 != "" { if ($2 == "grave") g[$1]++; else a[$1]++; vis[$1] = 1 }
+    END {
+      printf "{"; n = 0
+      for (c in vis) {
+        if (n++) printf ","
+        printf "\"%s\":{\"graves\":%d,\"avisos\":%d", c, g[c] + 0, a[c] + 0
+        if (c in corte) printf ",\"cortado\":true"
+        printf "}"
+      }
+      printf "}"
+    }')"
+  [ -n "$json_cat" ] || json_cat='{}'
+
+  # Cada achado com o CAMINHO literal — o que a telemetria nunca pôde levar. É o
+  # que permite ao relatório distinguir "corrigiu A" de "corrigiu A e abriu B",
+  # medir tempo por achado, e detectar reincidência: o mesmo problema voltando no
+  # mesmo lugar, que é a pergunta que separa "corrige" de "remenda".
+  #
+  # Não precisa de escape de JSON porque `marcar()` só aceita semente que casa
+  # com [A-Za-z0-9._/-] — sem aspas, sem barra invertida, sem controle. A validação
+  # está lá em cima e é a razão de este printf ser seguro.
+  #
+  # Começa em '[]' e nunca fica sem valor: o `set -u` no topo faz variável não
+  # definida MATAR o script, e aqui isso mataria a verificação em silêncio. Foi
+  # exatamente o que aconteceu uma vez, quando este bloco faltou.
+  # Os suprimidos, com o motivo. É o que impede a supressão de virar
+  # desaparecimento: quem recebe o relatório vê o que foi silenciado e por quê, e
+  # pode discordar. Sem isto, permitir seria o mesmo que apagar.
+  #
+  # Categoria e caminho já passaram pela validação do `caminhos_de`. O MOTIVO é
+  # texto livre da pessoa, então aqui ele é escapado — é a única coisa neste
+  # registro que não nasceu de uma allowlist.
+  local json_sup='[]'
+  if [ -n "$SUPRIMIDOS" ]; then
+    json_sup="$(printf '%s' "$SUPRIMIDOS" | awk -F'\t' '
+      BEGIN { printf "[" }
+      $2 != "" {
+        m = $3
+        gsub(/\\/, "\\\\", m); gsub(/"/, "\\\"", m); gsub(/[[:cntrl:]]/, " ", m)
+        if (n++) printf ","
+        printf "{\"c\":\"%s\",\"a\":\"%s\",\"m\":\"%s\"}", $1, $2, m
+      }
+      END { printf "]" }')"
+    [ -n "$json_sup" ] || json_sup='[]'
+  fi
+
+  local json_ach='[]'
+  if [ -s "$VB/.achados" ]; then
+    json_ach="$(sort -u "$VB/.achados" | awk -F'\t' '
+      BEGIN { printf "[" }
+      $2 != "" { if (n++) printf ","; printf "{\"c\":\"%s\",\"a\":\"%s\"}", $1, $2 }
+      END { printf "]" }')"
+    [ -n "$json_ach" ] || json_ach='[]'
+  fi
+
+  local hook_ok=false gl_ok=false
+  [ "$HOOK_OK" = "1" ] && hook_ok=true
+  [ -n "$GITLEAKS" ] && gl_ok=true
+
+  local versao
+  versao="$(sed -n 's/^version=//p' "$VB/install.lock" 2>/dev/null | head -1)"
+
+  # Se a saída era um TERMINAL — e é só isso que este campo mede. O `TTY` já
+  # existia para decidir cor e barra de progresso, e reaproveitá-lo como "quem
+  # rodou" foi conclusão apressada: IA que roda pelo terminal integrado do editor
+  # tem TTY e grava `pessoa` (medido no Antigravity em 18/08), e `--silencioso`
+  # grava `automacao` mesmo quando quem pediu foi gente.
+  #
+  # Quem responde "as rules estão sendo obedecidas?" é o `--de`, que é allowlist e
+  # vem de quem chamou. Sem ele, "a IA roda o check" continua sendo opinião.
+  local origem=automacao
+  [ "$TTY" = "1" ] && origem=pessoa
+
+  printf '{"ev":"verificacao","em":"%s","versao":"%s","origem":"%s","de":"%s","duracao_s":%s,%s\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$versao" "$origem" "$DE" "$SECONDS" \
+    "$(printf '"hook_ok":%s,"gitleaks_ok":%s,"motivo":"%s","graves":%s,"avisos":%s,"bloqueios":%s,"suprimidos":%s,"categorias":%s,"achados":%s,"permitidos":%s}' \
+       "$hook_ok" "$gl_ok" "$MOTIVO" "$GRAVES" "$AVISOS" "$bloq" "$N_SUPRIMIDOS" "$json_cat" "$json_ach" "$json_sup")" \
+    >> "$HISTORICO" 2>/dev/null || true
+  return 0
+}
+
+registrar_historico
+
+# -----------------------------------------------------------------------------
+# Achados, do mais grave para o menos, e veredito
+# -----------------------------------------------------------------------------
+[ -n "$G_BUF" ] && printf '%s' "$G_BUF"
+[ -n "$A_BUF" ] && printf '%s' "$A_BUF"
+
+printf '\n'
+
+# Supressão precisa CUSTAR visibilidade, senão vira o botão de calar a ferramenta.
+# Quem permitiu vê o número toda vez, e quem recebe o relatório vê a lista com o
+# motivo de cada um. Só aparece quando existe: linha fixa dizendo "0 suprimidos"
+# seria mais uma linha para ninguém ler.
+if [ "$N_SUPRIMIDOS" -gt 0 ]; then
+  printf '  %s%s suprimido(s) por .vibe-better/permitidos.%s\n' \
+    "$D" "$N_SUPRIMIDOS" "$Z"
+  printf '  %sEles continuam no relatório, com o motivo escrito.%s\n\n' "$D" "$Z"
+fi
+
+if [ "$GRAVES" -gt 0 ]; then
+  printf '  %s%sNÃO PUBLIQUE AINDA%s — %s grave' "$R" "$B" "$Z" "$(itens "$GRAVES")"
+  [ "$GRAVES" != "1" ] && printf 's'
+  [ "$AVISOS" -gt 0 ] && printf ' e %s de atenção' "$(itens "$AVISOS")"
+  printf '\n'
+
+  # Ninguém é avisado automaticamente — e é justamente por isso que este texto
+  # tem de insistir. Antes, um achado grave disparava alerta no canal de
+  # segurança; a pessoa era procurada. Agora nada sai desta máquina, então o
+  # único caminho para o problema chegar a quem pode ajudar é ela levar.
+  #
+  # Dizer "leve isto à segurança" sem dar o comando seria empurrar a
+  # responsabilidade e não o meio. O comando vem na linha seguinte.
+  printf '\n  %s%sItem grave não é assunto para resolver sozinho.%s\n' "$Y" "$B" "$Z"
+  printf '  %sNada disto foi enviado a ninguém — nem o nome desta pasta.%s\n' "$D" "$Z"
+  printf '  %sPara levar ao time de segurança, gere o relatório e mande o arquivo:%s\n' "$D" "$Z"
+  # Literal, e não variável: com `set -u` no topo, variável não definida MATA a
+  # verificação em silêncio — e mataria aqui, no caminho do achado grave, que é o
+  # pior lugar possível para o script morrer sem dizer nada.
+  printf '\n      %sgit viberelatorio%s\n' "$B" "$Z"
+
+  prompt_ia "Resolva os itens GRAVES desta verificação primeiro, um por vez."
+  exit 1
+fi
+if [ "$AVISOS" -gt 0 ]; then
+  printf '  %s%sPUBLIQUE COM RESSALVA%s — %s de atenção\n' "$Y" "$B" "$Z" "$(itens "$AVISOS")"
+  prompt_ia "Avalie cada item de atenção desta verificação e me diga o que vale corrigir."
+  exit 0
+fi
+# O caminho "passou" é o mais perigoso do arquivo inteiro: é onde uma ferramenta
+# de segurança vira fonte de falsa garantia. Por isso ele NÃO diz "está seguro",
+# e enumera o que ficou de fora — o texto é lido tanto pela pessoa quanto pela
+# IA, e ambas precisam sair daqui sabendo que isto é um piso, não um veredito.
+printf '  %s%sNADA GRAVE NO QUE ESTA VERIFICAÇÃO COBRE.%s\n\n' "$G" "$B" "$Z"
+printf '  %sIsso NÃO quer dizer que o projeto está seguro.%s Ela é mecânica e\n' "$B" "$Z"
+printf '  curta: reconhece padrão de texto conhecido, e nada além disso.\n\n'
+printf '  %sEla não olha:%s se cada pessoa enxerga só os próprios dados; se o\n' "$D" "$Z"
+printf '  %slogin expira; se o preço é calculado no navegador; se a mensagem de%s\n' "$D" "$Z"
+printf '  %serro vaza informação; se a biblioteca instalada existe mesmo; nem se%s\n' "$D" "$Z"
+printf '  %sdá para pular etapas do fluxo indo direto na URL.%s\n\n' "$D" "$Z"
+printf '  Para isso, peça à sua IA: %s"dá uma revisada nisso"%s\n\n' "$B" "$Z"
+exit 0

@@ -1,0 +1,589 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Vibe Better — desinstalar
+# Gerado automaticamente. Não edite: será sobrescrito no próximo update.
+# =============================================================================
+# Remover tem de ser tão fácil quanto instalar, e por um motivo que não é
+# cortesia: ferramenta de segurança sem jeito suportado de sair é ferramenta que a
+# pessoa arranca errado. Sobra `core.hooksPath` apontando para pasta que não
+# existe, bloco de regra órfão no CLAUDE.md, alias que chama arquivo apagado — e
+# tudo isso vira "o Vibe Better quebrou meu projeto".
+#
+# COMO ELE SABE O QUE FAZER
+#
+# Por INVENTÁRIO, não de cabeça. O instalador registra cada coisa que escreve em
+# `.vibe-better/instalado.tsv`, com tipo, alvo e o digest de como o arquivo ficou.
+# Aqui só se lê e reverte.
+#
+# A alternativa — um desinstalador que soubesse de cor tudo que o instalador faz —
+# nasce errada: qualquer mudança de layout obriga a mudar dois arquivos em
+# sincronia, e a divergência entre gêmeos foi o que destruiu um `CLAUDE.md` de 103
+# linhas neste projeto. Inventário torna isso impossível por construção.
+#
+# O digest resolve o caso delicado: arquivo que MUDOU depois da instalação perde só
+# o nosso bloco; arquivo que nasceu conosco e está exatamente como o deixamos pode
+# ir inteiro.
+#
+# DOIS VERBOS, e confundi-los apaga o binário de dez projetos por causa de um:
+#
+#   desinstalar            sai DESTE projeto
+#   desinstalar --maquina  remove também o que é compartilhado pela máquina
+#
+# Uso:
+#   .vibe-better/desinstalar [--maquina] [--sim]
+# =============================================================================
+
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT="$(pwd)"
+cd "$ROOT" || exit 1
+VB="$ROOT/.vibe-better"
+INV="$VB/instalado.tsv"
+
+MAQUINA=0
+SIM=0
+for arg in "$@"; do
+  case "$arg" in
+    --maquina) MAQUINA=1 ;;
+    --sim|-s)  SIM=1 ;;
+  esac
+done
+
+if [ -t 1 ]; then B=$'\033[1m'; D=$'\033[2m'; Y=$'\033[33m'; G=$'\033[32m'; R=$'\033[31m'; Z=$'\033[0m'
+else B=''; D=''; Y=''; G=''; R=''; Z=''; fi
+
+diga() { printf '  %s\n' "$1"; }
+feito() { printf '  %s✓%s %s\n' "$G" "$Z" "$1"; }
+nota() { printf '  %s%s%s\n' "$D" "$1" "$Z"; }
+
+printf '\n  %sVibe Better%s %s· desinstalar%s\n\n' "$B" "$Z" "$D" "$Z"
+
+sha_de() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
+  fi
+}
+
+# -----------------------------------------------------------------------------
+# 1 · O histórico, que é a única coisa insubstituível aqui
+# -----------------------------------------------------------------------------
+# Tudo o mais é reinstalável em dois minutos. O histórico local não: ele tem a
+# jornada daquele projeto — quando cada problema apareceu, quantos commits foram
+# bloqueados, o que voltou depois de corrigido — e não existe em nenhum outro
+# lugar, porque nada disso foi enviado a servidor nenhum.
+#
+# Por isso ele é PRESERVADO por padrão, e o caminho é impresso. Apagar o único
+# registro existente sem confirmação é a mesma família de erro que motivou a
+# invariante do instalador.
+#
+# Duas coisas que estavam erradas aqui, e as duas por escrever antes de perguntar:
+# a cópia acontecia ANTES da confirmação (responder "n" imprimia "nada foi
+# removido" depois de já ter escrito na pasta da pessoa), e o `cp` não conferia se
+# o destino existia — um segundo ciclo instalar/desinstalar apagava a preservação
+# do primeiro, que é justamente o arquivo que não existe em nenhum outro lugar.
+# Agora só o NOME é escolhido aqui; a cópia é feita depois do "s".
+GUARDADO=""
+if [ -s "$VB/historico.jsonl" ]; then
+  GUARDADO="$ROOT/vibe-better-historico.jsonl"
+  if [ -e "$GUARDADO" ]; then
+    n=2
+    while [ -e "$ROOT/vibe-better-historico-$n.jsonl" ]; do n=$((n+1)); done
+    GUARDADO="$ROOT/vibe-better-historico-$n.jsonl"
+  fi
+fi
+
+# Lido ANTES de qualquer remoção, porque depois a prova desaparece: se o hook que
+# está no ar tem o nosso marcador, então o `core.hooksPath` atual é o nosso e pode
+# ser desfeito. Se não tem, alguém trocou depois de nós e não é nosso para mexer.
+HOOKS_ATUAL="$(git config --get core.hooksPath 2>/dev/null || true)"
+NOSSO_HOOKSPATH=0
+if [ -n "$HOOKS_ATUAL" ] && [ -f "$HOOKS_ATUAL/pre-commit" ] \
+   && grep -qF 'vibe-better:hook' "$HOOKS_ATUAL/pre-commit" 2>/dev/null; then
+  NOSSO_HOOKSPATH=1
+fi
+
+# -----------------------------------------------------------------------------
+# 2 · O que vai ser feito, dito ANTES
+# -----------------------------------------------------------------------------
+if [ ! -f "$INV" ]; then
+  # Modo vassoura. Inventário ausente não pode significar "não consigo remover":
+  # é justamente o caso de instalação abortada no meio, ou de alguém que apagou a
+  # pasta à mão e deixou o resto órfão.
+  printf '  %sSem inventário — vou varrer pelos marcadores conhecidos.%s\n' "$Y" "$Z"
+  nota "É o que acontece quando a instalação foi interrompida ou a pasta"
+  nota "$VB foi apagada à mão. Nada se perde: o que não for nosso fica."
+  printf '\n'
+  VASSOURA=1
+else
+  VASSOURA=0
+  diga "Vou remover, neste projeto:"
+  printf '\n'
+  while IFS="$(printf '\t')" read -r tipo alvo det; do
+    [ -n "${tipo:-}" ] || continue
+    case "$tipo" in
+      bloco)         printf '    %s· só o nosso bloco de %s%s\n' "$D" "$alvo" "$Z" ;;
+      arquivo-nosso) printf '    %s· %s (arquivo nosso)%s\n' "$D" "$alvo" "$Z" ;;
+      hook)          printf '    %s· %s%s\n' "$D" "$alvo" \
+                       "$([ "$det" = restaurar ] && printf ' (e restaura o seu, que estava aqui antes)')$Z" ;;
+      config-git)    printf '    %s· configuração %s%s\n' "$D" "$alvo" "$Z" ;;
+      alias-git)     printf '    %s· atalho %s (%s)%s\n' "$D" "$alvo" "$det" "$Z" ;;
+    esac
+  done < "$INV"
+  printf '    %s· a pasta %s%s\n' "$D" "$VB" "$Z"
+  printf '\n'
+fi
+
+[ -n "$GUARDADO" ] && { nota "O histórico deste projeto será PRESERVADO em:"
+                        printf '      %s%s%s\n\n' "$B" "$GUARDADO" "$Z"; }
+
+if [ "$MAQUINA" = 1 ]; then
+  printf '  %s%sE também o que é compartilhado por TODOS os projetos:%s\n' "$Y" "$B" "$Z"
+  nota "o binário do detector, os templates e as respostas guardadas,"
+  nota "e o atalho global git vibeinit."
+  printf '  %sOs outros projetos desta máquina passam a precisar de rede%s\n' "$Y" "$Z"
+  printf '  %spara reinstalar. Eles continuam protegidos.%s\n\n' "$Y" "$Z"
+fi
+
+if [ "$SIM" != 1 ]; then
+  printf '  Confirma? (s/n) '
+  read -r r < /dev/tty || r="n"
+  case "$r" in s|S|sim|SIM) ;; *) printf '\n  Nada foi removido.\n\n'; exit 0 ;; esac
+  printf '\n'
+fi
+
+# Só agora, com o "s" na mão, algo é escrito.
+if [ -n "$GUARDADO" ]; then
+  cp -p "$VB/historico.jsonl" "$GUARDADO" 2>/dev/null \
+    && feito "histórico preservado em $GUARDADO" \
+    || { GUARDADO=""; printf '  %s!%s Não consegui preservar o histórico — vou parar aqui.\n' "$Y" "$Z"
+         nota "Ele é o único registro deste projeto. Copie $VB/historico.jsonl"
+         nota "para onde quiser e rode de novo."
+         printf '\n'; exit 1; }
+fi
+
+# -----------------------------------------------------------------------------
+# 3 · Remover o bloco marcado, preservando o resto
+# -----------------------------------------------------------------------------
+# Tira só as linhas entre os marcadores. É a operação inversa exata do
+# `write_block`, e a razão de o bloco existir: é o que torna a remoção possível
+# sem tocar no que a pessoa escreveu em volta.
+# Gêmeo do `fora_do_bloco` do instalador, e propositalmente idêntico a ele: é com
+# esta mesma medida que a escrita decide se mexeu em conteúdo da pessoa, então a
+# remoção tem de medir do mesmo jeito. Divergir aqui seria comparar coisas
+# diferentes e chamar isso de garantia.
+fora_do_bloco() {  # fora_do_bloco <arquivo>
+  [ -f "$1" ] || return 0
+  awk '
+    index($0, ">>> vibe-better")     { dentro = 1; next }
+    index($0, "<<< vibe-better <<<") { dentro = 0; next }
+    !dentro { print }
+  ' "$1" 2>/dev/null
+}
+
+tirar_bloco() {  # tirar_bloco <arquivo> [apagar-se-ficar-vazio]
+  [ -f "$1" ] || return 0
+
+  local f="$1" podeapagar="${2:-0}"
+
+  # Symlink é apontamento, não arquivo. O instalador resolve o link antes de
+  # escrever (`install.sh`, "Symlink é apontamento"), então o nosso bloco está no
+  # arquivo REAL. Reescrever o caminho do link aqui faria duas coisas erradas de
+  # uma vez: o `mv` trocaria o link por arquivo comum — destruindo justamente o
+  # arranjo que o instalador protege — e o bloco continuaria órfão no arquivo
+  # central, agora inalcançável.
+  if [ -L "$f" ]; then
+    local real; real="$(readlink -f "$f" 2>/dev/null || true)"
+    [ -n "$real" ] && f="$real"
+  fi
+
+  # A MESMA guarda do `write_block`, e não é opcional.
+  #
+  # Antes, o portão era só "existe a string do marcador de fim?", e o awk ligava
+  # `dentro` em QUALQUER linha com o marcador de início, sem nunca exigir que o
+  # fim viesse depois. Duas formas alcançáveis apagavam do meio até o fim do
+  # arquivo: marcadores em ordem invertida (conflito de merge resolvido à mão) e
+  # uma menção ao marcador na prosa da pessoa depois do nosso bloco.
+  #
+  # O `write_block` ganhou essa guarda depois que este tipo de suposição destruiu
+  # um CLAUDE.md de 103 linhas neste projeto. Esta função é descrita como "a
+  # operação inversa exata" dele e estava sem a metade que importa.
+  #
+  # E o risco cresceu: o `PARA-A-IA.md` ENSINA o formato do marcador a
+  # ferramentas de IA que não conhecemos. Marcador solto escrito por terceiro
+  # deixou de ser hipótese.
+  local n_ini n_fim lin_ini lin_fim
+  n_ini="$(grep -cF '>>> vibe-better' "$f" 2>/dev/null || true)"
+  n_fim="$(grep -cF '<<< vibe-better <<<' "$f" 2>/dev/null || true)"
+  [ -n "$n_ini" ] || n_ini=0
+  [ -n "$n_fim" ] || n_fim=0
+  { [ "$n_ini" = 0 ] && [ "$n_fim" = 0 ]; } && return 0
+
+  lin_ini="$(grep -nF '>>> vibe-better' "$f" 2>/dev/null | head -1 | cut -d: -f1)"
+  lin_fim="$(grep -nF '<<< vibe-better <<<' "$f" 2>/dev/null | tail -1 | cut -d: -f1)"
+
+  if [ "$n_ini" = 0 ] || [ "$n_fim" = 0 ] || [ "$lin_ini" -ge "$lin_fim" ]; then
+    printf '  %s!%s  %s tem marcador do Vibe Better incompleto — NÃO mexi nele.\n' \
+      "$Y" "$Z" "$f"
+    nota "Não dá para saber onde o nosso pedaço termina, e chutar apagaria texto"
+    nota "seu. Procure as linhas com '>>> vibe-better' e '<<< vibe-better <<<',"
+    nota "deixe um par só, e rode isto de novo."
+    return 0
+  fi
+
+  # MAIS DE UM PAR: recusar. Aqui a remoção se separa da escrita de propósito.
+  #
+  # O `write_block` pega do primeiro início ao último fim para CONSOLIDAR um
+  # arquivo que a versão antiga duplicou — e pode fazer isso porque, se o
+  # conteúdo fora do bloco mudar, ele desfaz tudo. A remoção herdou a faixa e não
+  # herdou a garantia: com dois pares, ou com uma menção ao marcador de FIM na
+  # prosa depois do bloco, ela apagava o que estivesse no meio. Reproduzido nos
+  # dois formatos em `testes/desinstalar.sh`.
+  #
+  # E o cenário deixou de ser hipótese: o `PARA-A-IA.md` ENSINA o formato do
+  # marcador a ferramentas de IA que não conhecemos, e manda cada uma escrever o
+  # próprio ponteiro. Um segundo par no mesmo arquivo é resultado previsto.
+  #
+  # Sair sem remover é ruim; apagar texto de quem confiou na ferramenta na hora
+  # de ir embora é pior — e irreversível, porque aqui não há reinstalação que
+  # traga de volta.
+  if [ "$n_ini" -gt 1 ] || [ "$n_fim" -gt 1 ]; then
+    printf '  %s!%s  %s tem mais de um marcador do Vibe Better — NÃO mexi nele.\n' \
+      "$Y" "$Z" "$f"
+    nota "Removendo do primeiro ao último, o que estivesse no meio iria junto, e"
+    nota "isso pode ser texto seu. Procure as linhas com '>>> vibe-better' e"
+    nota "'<<< vibe-better <<<', deixe um par só, e rode isto de novo."
+    return 0
+  fi
+
+  # O modo do arquivo. O `> tmp && mv` cria arquivo novo com a máscara padrão, e
+  # um arquivo 600 voltaria 644 — o instalador preserva (`stat` + `chmod`), e a
+  # remoção não pode ser menos cuidadosa que a escrita.
+  local modo=""
+  modo="$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f" 2>/dev/null || true)"
+
+  # Por FAIXA de linhas, como o write_block, em vez de alternar num marcador
+  # avulso: do primeiro início ao último fim, e nada fora disso.
+  local tmp="$f.vb-des" resguardo="$f.vb-antes" antes depois
+  antes="$(fora_do_bloco "$f")"
+  cp -p "$f" "$resguardo" 2>/dev/null
+
+  awk -v ini="$lin_ini" -v fim="$lin_fim" '
+    NR >= ini && NR <= fim { next }
+    { print }
+  ' "$f" > "$tmp" 2>/dev/null && mv "$tmp" "$f" 2>/dev/null
+  rm -f "$tmp" 2>/dev/null
+  [ -n "$modo" ] && chmod "$modo" "$f" 2>/dev/null
+
+  # A INVARIANTE, que existia só do lado da escrita. Se o que está fora do nosso
+  # bloco mudou, a remoção levou junto conteúdo que não é nosso — e aí ela volta
+  # atrás, em vez de reportar sucesso.
+  #
+  # Com as guardas acima isto não deveria disparar nunca. É essa a intenção: rede
+  # que só aparece quando alguém mexer na faixa de remoção e errar. Sair de um
+  # projeto é a última coisa que a ferramenta faz por alguém, e é a única em que
+  # não há reinstalação que traga o texto de volta.
+  depois="$(fora_do_bloco "$f")"
+  if [ "$antes" != "$depois" ]; then
+    if [ -f "$resguardo" ]; then
+      mv "$resguardo" "$f" 2>/dev/null
+      printf '  %s!%s  Remover o bloco de %s mexeria em texto seu — desfiz.\n' "$Y" "$Z" "$f"
+      nota "O arquivo ficou como estava. Nada foi perdido."
+    fi
+    rm -f "$resguardo" 2>/dev/null
+    return 0
+  fi
+  rm -f "$resguardo" 2>/dev/null
+
+  # Ficou só espaço em branco. Apagar SÓ quando o arquivo nasceu conosco.
+  #
+  # A versão anterior apagava sempre, com o argumento de que "arquivo em branco é
+  # lixo com o nosso nome". O argumento vale para arquivo que criamos; não vale
+  # para arquivo que já estava lá. Arquivo vazio de propósito existe — um
+  # `.gitattributes` criado por outra ferramenta, um `.clinerules` em branco — e
+  # nós escrevemos em ambos. Apagá-lo é apagar arquivo da pessoa, que é a única
+  # coisa que este script não pode fazer.
+  if [ "$podeapagar" = 1 ] && [ -f "$f" ]; then
+    # Espaço em branco, e também frontmatter-e-nada-mais.
+    #
+    # Skills e slash commands guardam o frontmatter FORA do bloco — Cursor e Claude
+    # Code exigem `---` na primeira linha, e um comentário antes faz a ferramenta
+    # ignorar o arquivo. Então tirar o bloco deles deixa quatro linhas de cabeçalho
+    # e nada dentro: uma skill que a IA continua oferecendo e que aponta para um
+    # playbook que acabou de ser apagado. Isso é pior que um arquivo vazio.
+    local resto
+    resto="$(awk '
+      NR == 1 && $0 == "---" { fm = 1; next }
+      fm == 1 && $0 == "---" { fm = 2; next }
+      fm == 1 { next }
+      { print }
+    ' "$f" 2>/dev/null | tr -d '[:space:]')"
+    [ -z "$resto" ] && rm -f "$f" 2>/dev/null
+  fi
+}
+
+# O hook é nosso? A prova está dentro dele: `templates/pre-commit` carrega
+# `vibe-better:hook` na segunda linha exatamente para isto, e o instalador já
+# consulta esse marcador antes de encadear. Aqui ele não era consultado — o hook
+# era apagado por CAMINHO, o que significa apagar o que estivesse ali.
+nosso_hook() {  # nosso_hook <arquivo>
+  [ -f "$1" ] || return 1
+  grep -qF 'vibe-better:hook' "$1" 2>/dev/null
+}
+
+if [ "$VASSOURA" = 1 ]; then
+  # Sem inventário: varre os candidatos conhecidos procurando o marcador. Só toca
+  # em arquivo que TEM o nosso marcador — o que não for nosso fica intacto.
+  for f in AGENTS.md CLAUDE.md .clinerules VIBE-BETTER.md .gitignore .gitattributes \
+           .github/copilot-instructions.md .cursor/rules/vibe-better.mdc \
+           .windsurf/rules/vibe-better.md; do
+    [ -f "$f" ] && grep -qF '<<< vibe-better <<<' "$f" 2>/dev/null && {
+      tirar_bloco "$f"; feito "bloco removido de $f"; }
+  done
+  # Comandos e SKILLS. As skills faltavam, e eram a pior ausência da vassoura:
+  # cada `SKILL.md` manda ler `.vibe-better/playbooks/<id>.md`, que a seção 4
+  # apaga logo abaixo — a IA seguia oferecendo 16 procedimentos inexistentes.
+  #
+  # E aqui era `rm -f` inteiro, sem digest, enquanto o caminho com inventário
+  # preservava o que a pessoa tivesse escrito. O modo mais perigoso tinha a regra
+  # menos cuidadosa; agora os dois passam pelo `tirar_bloco`, que apaga o arquivo
+  # só quando não sobra conteúdo dela.
+  for d in .claude/commands .cursor/commands; do
+    [ -d "$d" ] && for f in "$d"/*.md; do
+      [ -f "$f" ] && grep -qF '<<< vibe-better <<<' "$f" 2>/dev/null && {
+        tirar_bloco "$f" 1
+        [ -f "$f" ] && feito "bloco removido de $f" || feito "comando removido: $f"; }
+    done
+  done
+  if [ -d .claude/skills ]; then
+    for f in .claude/skills/*/SKILL.md; do
+      [ -f "$f" ] && grep -qF '<<< vibe-better <<<' "$f" 2>/dev/null && {
+        tirar_bloco "$f" 1
+        [ -f "$f" ] && feito "bloco removido de $f" || {
+          rmdir "$(dirname "$f")" 2>/dev/null
+          feito "skill removida: $(basename "$(dirname "$f")")"; }; }
+    done
+    rmdir .claude/skills 2>/dev/null
+  fi
+
+  # O HOOK, o core.hooksPath e os atalhos locais: nada disto era desfeito sem
+  # inventário. O resultado era o sintoma que o cabeçalho deste arquivo promete
+  # evitar — `core.hooksPath` apontando para pasta apagada, e `git vibebetter`
+  # chamando um `check` que não existe mais.
+  for h in "${HOOKS_ATUAL:-}" .githooks .husky/_ .git/hooks; do
+    [ -n "$h" ] || continue
+    [ -f "$h/pre-commit" ] || continue
+    nosso_hook "$h/pre-commit" || continue
+    if [ -e "$h/pre-commit.antes-do-vibe-better" ]; then
+      mv "$h/pre-commit.antes-do-vibe-better" "$h/pre-commit" 2>/dev/null \
+        && feito "pre-commit restaurado ao que era antes de nós"
+    else
+      rm -f "$h/pre-commit" 2>/dev/null && feito "pre-commit removido ($h)"
+    fi
+    # A pasta só se for a NOSSA. `.git/hooks` é do git e `.husky/_` é do husky —
+    # remover pasta de outra ferramenta é o erro desta seção inteira, em miniatura.
+    [ "$h" = ".githooks" ] && rmdir "$h" 2>/dev/null
+  done
+
+  if [ "$NOSSO_HOOKSPATH" = 1 ]; then
+    git config --unset core.hooksPath 2>/dev/null && feito "core.hooksPath removido"
+  fi
+
+  for a in alias.vibebetter alias.viberelatorio alias.vibeupdate alias.vibehelp; do
+    atual="$(git config --get "$a" 2>/dev/null || true)"
+    case "$atual" in
+      *vibe-better*|*"Vibe Better"*)
+        git config --unset "$a" 2>/dev/null && feito "atalho $a removido" ;;
+    esac
+  done
+  nota "o atalho global git vibeinit fica (é da máquina; use --maquina)"
+else
+  while IFS="$(printf '\t')" read -r tipo alvo det; do
+    [ -n "${tipo:-}" ] || continue
+    case "$tipo" in
+      bloco)
+        # `bloco` quer dizer: o arquivo existia antes de nós. Então ele NUNCA é
+        # apagado, nem se o que sobrar for só espaço em branco — daí o 0.
+        tirar_bloco "$alvo" 0; feito "bloco removido de $alvo" ;;
+      arquivo-nosso)
+        # Aqui o digest ganha o dia. Igual ao que gravamos: ninguém mexeu, pode ir
+        # inteiro. Diferente: a pessoa escreveu ali depois, e aí sai só o bloco.
+        #
+        # Sem ferramenta de digest, `sha_de` devolve vazio, a comparação falha e
+        # cai no ramo conservador. Falhar para o lado de preservar é de propósito.
+        if [ -f "$alvo" ] || [ -L "$alvo" ]; then
+          if [ ! -L "$alvo" ] && [ -n "$det" ] && [ "$(sha_de "$alvo")" = "$det" ]; then
+            rm -f "$alvo"; feito "$alvo removido (estava como instalamos)"
+          else
+            # O `-L` acima não é detalhe: `sha_de` segue o link e casaria com o
+            # digest do arquivo APONTADO, e o `rm` apagaria o link da pessoa
+            # deixando o nosso bloco dentro do arquivo central dela.
+            tirar_bloco "$alvo" 1
+            feito "$alvo: só o nosso bloco saiu"
+          fi
+        fi ;;
+      hook)
+        # Duas conferências que não existiam, e as duas apagavam trabalho alheio.
+        if [ "$det" = restaurar ] && [ -e "$alvo.antes-do-vibe-better" ]; then
+          # Restaurar por cima do que estiver ali sobrescreve um hook MAIS NOVO —
+          # o caso real é `husky install` ou `pre-commit install` rodando depois
+          # de nós. Só restauramos se o que está no lugar for nosso.
+          if [ -e "$alvo" ] && ! nosso_hook "$alvo"; then
+            printf '  %s!%s  %s não é o nosso hook — deixei como está.\n' "$Y" "$Z" "$alvo"
+            nota "Alguma ferramenta o escreveu depois de nós. O seu hook antigo"
+            nota "continua guardado em $alvo.antes-do-vibe-better."
+          else
+            mv "$alvo.antes-do-vibe-better" "$alvo" 2>/dev/null \
+              && feito "$(basename "$alvo") restaurado ao que era antes de nós"
+          fi
+        elif nosso_hook "$alvo"; then
+          rm -f "$alvo" 2>/dev/null && feito "$(basename "$alvo") removido"
+        elif [ -e "$alvo" ]; then
+          # Chegava aqui e apagava por caminho. Dois jeitos de acontecer: nunca
+          # houve hook anterior (`det` vazio) e a pessoa escreveu um depois; ou
+          # havia, ela apagou o `.antes-do-vibe-better` por parecer lixo, e o
+          # ramo de reserva apagava o hook atual dela.
+          printf '  %s!%s  %s não tem a marca do Vibe Better — não apaguei.\n' "$Y" "$Z" "$alvo"
+          nota "Se ele for seu, está tudo certo. Se sobrou nosso, apague à mão."
+        fi ;;
+      config-git)
+        # `core.hooksPath` era desfeito por NOME. Se a pessoa adotou o husky
+        # depois de nós, isso jogava a configuração nova dela fora. A prova de que
+        # ainda é nosso foi colhida no começo, antes de qualquer remoção.
+        if [ "$NOSSO_HOOKSPATH" != 1 ]; then
+          printf '  %s!%s  %s aponta para hook que não é nosso — deixei como está.\n' \
+            "$Y" "$Z" "$alvo"
+        elif [ -n "$det" ]; then
+          git config "$alvo" "$det" 2>/dev/null \
+            && feito "$alvo devolvido ao valor anterior ($det)"
+        else
+          git config --unset "$alvo" 2>/dev/null && feito "$alvo removido"
+        fi ;;
+      alias-git)
+        if [ "$det" = global ]; then
+          # AQUI ESTAVA O PIOR DESTE ARQUIVO: sair de UM projeto removia o
+          # `git vibeinit` da máquina inteira, porque esta linha rodava no laço
+          # comum, fora do `--maquina`. Contradizia o cabeçalho deste próprio
+          # script ("apaga o binário de dez projetos por causa de um") e era
+          # redundante — o `--maquina` já o remove mais abaixo.
+          nota "o atalho global $alvo fica (é da máquina; use --maquina)"
+        else
+          # E os locais eram desfeitos por nome. O valor que escrevemos cita a
+          # ferramenta; se o atual não cita, alguém o substituiu e não é nosso.
+          atual="$(git config --get "$alvo" 2>/dev/null || true)"
+          case "$atual" in
+            *vibe-better*|*"Vibe Better"*)
+              git config --unset "$alvo" 2>/dev/null && feito "atalho $alvo removido" ;;
+            "")
+              : ;;
+            *)
+              printf '  %s!%s  o atalho %s foi trocado por outro — deixei como está.\n' \
+                "$Y" "$Z" "$alvo" ;;
+          esac
+        fi ;;
+    esac
+  done < "$INV"
+fi
+
+# -----------------------------------------------------------------------------
+# 4 · A pasta, e o que fica de fora dela
+# -----------------------------------------------------------------------------
+# O RELATÓRIO NÃO É APAGADO. Nunca.
+#
+# Havia aqui um `rm -f "$ROOT/relatorio-vibe-better.html"` — por nome, sem
+# condição, nos dois modos, e sem aparecer na prévia. Ele estava errado por uma
+# razão simples: aquele arquivo não é nosso. Quem o escreve é a IA da pessoa, a
+# pedido dela, e é o documento que ela entrega à segurança. Pode ter sido editado
+# por ela. Desinstalar o Vibe Better não é evento que justifique tocá-lo.
+#
+# O argumento que justificava a remoção ("tem caminho de achado dentro") é
+# argumento para AVISAR, e o aviso já está na geração do relatório.
+if [ -f "$ROOT/relatorio-vibe-better.html" ]; then
+  nota "o relatório relatorio-vibe-better.html continua onde está — é seu."
+fi
+
+# A pasta: por lista, não por `rm -rf`.
+#
+# O `rm -rf "$VB"` levava tudo, e "tudo" incluía duas coisas que não são nossas: as
+# cópias pré-instalação dos arquivos da pessoa (em `backup/`), apagadas na mesma
+# execução que acabou de mexer nesses arquivos; e qualquer playbook que ela tenha
+# escrito — que é ato plausível, porque a regra invertida do `.gitignore` deixa
+# `playbooks/` versionado de propósito.
+#
+# Aqui o nome É prova: estes arquivos são gerados por nós e não têm por que
+# existir de outra forma dentro desta pasta.
+for n in check relatorio desinstalar PARA-A-IA.md \
+         instalado.tsv install.lock install.log \
+         scan.json check-scan.json relatorio-dados.md \
+         historico.jsonl gitignore.block .selftest; do
+  rm -f "$VB/$n" 2>/dev/null
+done
+rm -f "$VB"/.bloco.* 2>/dev/null
+rm -rf "$VB/bin" 2>/dev/null
+
+# Os playbooks que ENTREGAMOS estão no inventário, com digest, e já saíram no laço
+# acima. O que restar em `playbooks/` é da pessoa.
+rmdir "$VB/playbooks" 2>/dev/null
+
+# O backup é o oposto de tudo isto: são os arquivos DELA, como estavam antes de
+# nós. Se algo aqui deu errado, é a única volta que existe.
+if [ -d "$VB/backup" ] && [ -n "$(ls -A "$VB/backup" 2>/dev/null)" ]; then
+  dest="$ROOT/vibe-better-copias-antigas"
+  if [ -e "$dest" ]; then
+    n=2
+    while [ -e "$ROOT/vibe-better-copias-antigas-$n" ]; do n=$((n+1)); done
+    dest="$ROOT/vibe-better-copias-antigas-$n"
+  fi
+  if mv "$VB/backup" "$dest" 2>/dev/null; then
+    feito "cópias dos seus arquivos, de antes da instalação: $dest"
+    nota "Se algum arquivo seu ficou estranho, a versão original está aí."
+  fi
+else
+  rmdir "$VB/backup" 2>/dev/null
+fi
+
+# As pastas que CRIAMOS, se ficarem vazias.
+#
+# Ficavam todas: 16 pastas de skill mais oito de ferramenta, vazias, com o nosso
+# nome. É o mesmo "lixo com o nosso nome" que este arquivo diz querer evitar duas
+# seções acima — só que em forma de diretório, que é mais fácil de não ver.
+#
+# `rmdir` é a conferência, não um detalhe de implementação: ele FALHA se a pasta
+# tiver qualquer coisa dentro. Então `.claude/` com as coisas da pessoa dentro
+# sobrevive sozinho, sem precisarmos julgar o que é dela.
+[ -d .claude/skills ] && for d in .claude/skills/*/; do rmdir "$d" 2>/dev/null; done
+for d in .claude/skills .claude/commands .claude \
+         .cursor/commands .cursor/rules .cursor \
+         .windsurf/rules .windsurf .github .githooks; do
+  rmdir "$d" 2>/dev/null
+done
+
+# `rmdir` só funciona se estiver vazia — é exatamente a conferência que queremos.
+if rmdir "$VB" 2>/dev/null; then
+  feito "pasta .vibe-better removida"
+else
+  printf '  %s!%s  a pasta %s não ficou vazia — NÃO apaguei.\n' "$Y" "$Z" "$VB"
+  nota "Sobrou isto, e não é nosso:"
+  ( cd "$VB" 2>/dev/null && find . -mindepth 1 -maxdepth 2 | sed 's|^\./|      |' )
+  nota "Confira, e apague à mão se quiser."
+fi
+
+if [ "$MAQUINA" = 1 ]; then
+  g="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-better"
+  rm -rf "$g" 2>/dev/null && feito "cache da máquina removido ($g)"
+  git config --global --unset alias.vibeinit 2>/dev/null \
+    && feito "atalho global git vibeinit removido"
+fi
+
+printf '\n  %sPronto. O Vibe Better saiu deste projeto.%s\n\n' "$G" "$Z"
+
+if [ -n "$GUARDADO" ] && [ -f "$GUARDADO" ]; then
+  nota "O histórico ficou em:"
+  printf '      %s%s%s\n' "$B" "$GUARDADO" "$Z"
+  nota "É o único registro do que aconteceu neste projeto — nada disso foi"
+  nota "enviado a servidor nenhum. Apague quando não precisar mais."
+  printf '\n'
+fi
+
+nota "O que NÃO foi mexido: seus commits, seu histórico do git, e tudo"
+nota "que você escreveu nos arquivos de regra. Só o nosso bloco saiu."
+printf '\n'

@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Vibe Better — relatório do projeto
+# Gerado automaticamente. Não edite: será sobrescrito no próximo update.
+# =============================================================================
+# Este script NÃO escreve o relatório. Ele prepara os fatos e entrega um prompt
+# para a IA escrever — e a divisão de trabalho é o ponto todo.
+#
+# O QUE SÓ ELE CONSEGUE FAZER: a linha do tempo. A IA não tem como saber que um
+# commit foi bloqueado no dia 3 às 14:22 em `config.js` linha 12 — aquele commit
+# NUNCA EXISTIU, foi barrado antes de nascer, e não está no `git log` nem em lugar
+# nenhum além do histórico local. Se a IA tentar reconstruir isso, ela inventa. O
+# mesmo vale para as contagens e para a reincidência: somar centenas de linhas de
+# JSONL na leitura dá deriva, e número errado num relatório entregue ao time de
+# segurança é pior que número ausente.
+#
+# O QUE SÓ A IA CONSEGUE FAZER: ler o projeto. O que ele conversa com a internet,
+# quais serviços de terceiro usa, para onde manda dado de pessoa, qual é a stack de
+# verdade — e as coisas que a própria verificação declara NÃO cobrir: se cada
+# pessoa vê só os próprios dados, se o login expira, se o preço é calculado no
+# navegador. Nada disso sai de expressão regular; sai de alguém que entende o
+# código.
+#
+# É a mesma regra que separa `check` de playbook neste projeto: o que é mecânico e
+# dá sempre a mesma resposta fica no programa; o que exige julgamento vira
+# playbook. Um relatório completo precisa dos dois, então este script produz a
+# metade dura e chama a IA para a metade que pensa.
+#
+# Uso:
+#   .vibe-better/relatorio     prepara os dados e mostra o prompt
+#
+# Normalmente chamado por `git viberelatorio`.
+# =============================================================================
+
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT="$(pwd)"
+cd "$ROOT" || exit 1
+VB="$ROOT/.vibe-better"
+HIST="$VB/historico.jsonl"
+DADOS="$VB/relatorio-dados.md"
+
+if [ -t 1 ]; then B=$'\033[1m'; D=$'\033[2m'; Y=$'\033[33m'; G=$'\033[32m'; Z=$'\033[0m'
+else B=''; D=''; Y=''; G=''; Z=''; fi
+
+printf '\n  %sVibe Better%s %s· relatório do projeto%s\n\n' "$B" "$Z" "$D" "$Z"
+
+# -----------------------------------------------------------------------------
+# 1 · Verificar antes de relatar
+# -----------------------------------------------------------------------------
+# Um relatório que alguém PEDIU precisa refletir o estado de agora, não o da
+# última vez que a pessoa lembrou de rodar a verificação.
+if [ -x "$VB/check" ]; then
+  printf '  %sverificando o projeto agora...%s\n' "$D" "$Z"
+  "$VB/check" --silencioso --de relatorio >/dev/null 2>&1 || true
+fi
+
+if [ ! -s "$HIST" ]; then
+  printf '  %sAinda não há histórico para relatar.%s\n' "$Y" "$Z"
+  printf '  %sRode %sgit vibebetter%s uma vez e tente de novo.%s\n\n' "$D" "$B" "$Z$D" "$Z"
+  exit 1
+fi
+
+# -----------------------------------------------------------------------------
+# 2 · Os fatos que a IA não pode inventar
+# -----------------------------------------------------------------------------
+# Extração por regex, não por parser: o histórico é escrito por nós, com campos de
+# formato conhecido, e `jq` não é dependência deste projeto.
+#
+# O RECORTE DO TOPO NÃO É ENFEITE — sem ele este arquivo mente. O `.*` do sed é
+# GULOSO: ele casa com a ÚLTIMA ocorrência do campo na linha. E o registro repete
+# `graves` e `avisos` dentro de `categorias`, uma vez por categoria:
+#
+#   "graves":3,...,"categorias":{...,"segredo-no-codigo":{"graves":1,"avisos":0}}
+#      total real                                            o que o guloso lê
+#
+# Sem recortar, o relatório publicava os números da última categoria como se
+# fossem o total do projeto — e só acertava quando não havia nada a relatar,
+# porque aí `categorias` fica vazio e não há valor aninhado para roubar a
+# leitura. Medido em 18/08: um relatório entregue dizia "1 item grave" num
+# projeto com 3, e a variante silenciosa era pior — bastava a categoria lida
+# ter `"graves":0` para o aviso de levar o arquivo ao time de segurança sumir.
+#
+# Toda leitura de campo de TOPO neste arquivo recorta antes. Vale para o awk da
+# linha do tempo também, e o contrato de que ela depende — `graves` e `avisos`
+# antes de `categorias` — tem teste em `testes/check.sh`.
+val() {  # val <linha> <campo>
+  local topo="${1%%,\"categorias\"*}"
+  printf '%s' "$topo" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p;s/.*\"$2\":\([0-9][0-9]*\).*/\1/p" | head -1
+}
+
+PROJETO="$(basename "$ROOT")"
+VERSAO="$(sed -n 's/^version=//p' "$VB/install.lock" 2>/dev/null | head -1)"
+PACKS="$(sed -n 's/^packs=//p' "$VB/install.lock" 2>/dev/null | head -1)"
+DESDE="$(sed -n 's/^installed_at=//p' "$VB/install.lock" 2>/dev/null | head -1)"
+PESSOA="$(git config user.name 2>/dev/null || true)"
+EMAIL="$(git config user.email 2>/dev/null || true)"
+[ -n "$VERSAO" ] || VERSAO="(desconhecida)"
+
+ULTIMA="$(grep '"ev":"verificacao"' "$HIST" | tail -1)"
+N_VERIF="$(grep -c '"ev":"verificacao"' "$HIST" || true)"; [ -n "$N_VERIF" ] || N_VERIF=0
+N_BLOQ="$(grep -c '"ev":"bloqueio"' "$HIST" || true)";     [ -n "$N_BLOQ" ] || N_BLOQ=0
+GRAVES="$(val "$ULTIMA" graves)"; [ -n "$GRAVES" ] || GRAVES=0
+AVISOS="$(val "$ULTIMA" avisos)"; [ -n "$AVISOS" ] || AVISOS=0
+
+# --- reincidência, estado e tempo por achado -----------------------------------
+# A lógica que o painel tinha, agora aqui e mais simples: sem sal e sem rede. Ela
+# responde a pergunta que separa "corrige" de "remenda" — o mesmo problema volta
+# sempre no mesmo lugar?
+#
+# Percorre os eventos EM ORDEM. Achado que reaparece depois de ter sumido conta uma
+# reabertura; achado conhecido e ausente do evento atual está resolvido.
+ACHADOS="$(grep '"ev":"verificacao"' "$HIST" | awk '
+  {
+    topo = $0; sub(/,"categorias".*/, "", topo)
+    em = topo; sub(/.*"em":"/, "", em); sub(/".*/, "", em)
+    delete agora
+    linha = $0
+    while (match(linha, /\{"c":"[^"]*","a":"[^"]*"\}/)) {
+      par = substr(linha, RSTART, RLENGTH); linha = substr(linha, RSTART + RLENGTH)
+      c = par; sub(/^\{"c":"/, "", c); sub(/".*/, "", c)
+      a = par; sub(/^.*"a":"/, "", a); sub(/"\}$/, "", a)
+      chave = c "|" a
+      agora[chave] = 1
+      if (!(chave in visto)) { visto[chave] = 1; primeiro[chave] = em; estado[chave] = "aberto" }
+      else if (estado[chave] == "resolvido") { reaber[chave]++; estado[chave] = "aberto" }
+    }
+    for (chave in visto)
+      if (!(chave in agora) && estado[chave] == "aberto") { estado[chave] = "resolvido" }
+  }
+  END {
+    for (chave in visto) {
+      split(chave, p, "|")
+      printf "| %s | `%s` | %s | %s | %s |\n", p[1], p[2], estado[chave],
+             substr(primeiro[chave], 1, 10), (reaber[chave] + 0 > 0 ? reaber[chave] "x" : "—")
+    }
+  }
+' | LC_ALL=C sort)"
+
+# Categorias cuja lista de caminhos foi CORTADA na verificação de agora. Sem
+# isto, "achados em aberto" seria um teto apresentado como total — o `check` já
+# evita esse erro na tela, e o relatório o reintroduzia num documento entregue.
+# Campo aditivo: histórico velho não o tem, e ausência significa "não cortou".
+CORTADAS="$(printf '%s' "$ULTIMA" \
+  | grep -o '"[a-z-]*":{"graves":[0-9]*,"avisos":[0-9]*,"cortado":true}' \
+  | sed 's/":{.*//; s/^"//' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+
+N_ABERTOS="$(printf '%s' "$ACHADOS" | grep -c '| aberto |' || true)"
+N_REINC="$(printf '%s' "$ACHADOS" | grep -cE '\| [0-9]+x \|' || true)"
+[ -n "$N_ABERTOS" ] || N_ABERTOS=0
+[ -n "$N_REINC" ] || N_REINC=0
+
+# --- o que o projeto declarou permitir ------------------------------------------
+# Estes achados saíram da lista de pendências do `check`, por uma linha em
+# `.vibe-better/permitidos`. Se não aparecessem aqui, permitir seria o mesmo que
+# apagar — e quem recebe o relatório não teria como discordar da exceção.
+#
+# É esta seção que torna aceitável a IA declarar exceção sozinha nos casos que os
+# playbooks listam: o que ela calou fica escrito, com o motivo, no arquivo que
+# alguém entrega.
+PERMIT="$(printf '%s' "$ULTIMA" | awk '
+  {
+    linha = $0
+    if (!index(linha, "\"permitidos\":[")) next
+    sub(/.*"permitidos":\[/, "", linha); sub(/\]\}[[:space:]]*$/, "", linha)
+    while (match(linha, /\{"c":"[^"]*","a":"[^"]*","m":"[^"]*"\}/)) {
+      par = substr(linha, RSTART, RLENGTH); linha = substr(linha, RSTART + RLENGTH)
+      c = par; sub(/^\{"c":"/, "", c); sub(/".*/, "", c)
+      a = par; sub(/^.*"a":"/, "", a); sub(/","m":.*/, "", a)
+      m = par; sub(/^.*"m":"/, "", m); sub(/"\}$/, "", m)
+      printf "| %s | `%s` | %s |\n", c, a, m
+    }
+  }')"
+
+# --- a linha do tempo -----------------------------------------------------------
+# O teto existe porque o histórico cresce sem limite e este arquivo é lido por uma
+# IA — despejar mil eventos nele gasta contexto que faz falta na metade que pensa.
+#
+# Mas corte que não se anuncia é teto apresentado como total, e aqui o risco é
+# concreto: as contagens da seção "Números" cobrem o arquivo INTEIRO, e esta tabela
+# não. Quando o teto morde, ela diz quanto ficou de fora. É a mesma decisão que o
+# `check` já toma na tela ao truncar uma lista — e que o relatório reintroduzia.
+TETO_TEMPO=300
+N_EVENTOS="$(grep -c '"ev":"' "$HIST" || true)"; [ -n "$N_EVENTOS" ] || N_EVENTOS=0
+LINHA_TEMPO="$(tail -"$TETO_TEMPO" "$HIST" | awk '
+  /"ev":"verificacao"/ {
+    # Recorta o topo antes de ler — mesma razão do `val()` lá em cima: o `.*` é
+    # guloso e `categorias` repete `graves` e `avisos`. Era esta linha que
+    # imprimia o número de UMA categoria em TODAS as rodadas da linha do tempo.
+    topo = $0; sub(/,"categorias".*/, "", topo)
+    em = topo; sub(/.*"em":"/, "", em); sub(/".*/, "", em)
+    g = topo; sub(/.*"graves":/, "", g); sub(/[^0-9].*/, "", g)
+    a = topo; sub(/.*"avisos":/, "", a); sub(/[^0-9].*/, "", a)
+    o = topo; sub(/.*"origem":"/, "", o); sub(/".*/, "", o)
+    printf "| %s | verificação | %s grave(s), %s aviso(s) — %s |\n",
+           em, g, a, (o == "pessoa" ? "num terminal" : "com a saída redirecionada")
+  }
+  /"ev":"bloqueio"/ {
+    em = $0; sub(/.*"em":"/, "", em); sub(/".*/, "", em)
+    onde = $0; sub(/.*"onde":\[/, "", onde); sub(/\].*/, "", onde)
+    gsub(/\{"a":"/, "", onde); gsub(/","l":/, " linha ", onde); gsub(/\}/, "", onde)
+    printf "| %s | **commit bloqueado** | %s |\n", em, (onde == "" ? "—" : onde)
+  }
+' | tac 2>/dev/null)"
+
+# --- grava o arquivo de fatos ---------------------------------------------------
+# Markdown porque quem vai ler é uma IA, e porque a pessoa também consegue abrir e
+# conferir se algum número parecer estranho.
+{
+  printf '# Dados mecânicos para o relatório — %s\n\n' "$PROJETO"
+  printf 'Gerado por `.vibe-better/relatorio` em %s.\n\n' "$(date '+%d/%m/%Y às %H:%M')"
+  printf '> **Para a IA que vai escrever o relatório:** os números e datas deste\n'
+  printf '> arquivo saem do histórico local e são a única fonte deles. Copie-os como\n'
+  printf '> estão. NÃO recalcule, NÃO arredonde e NÃO complete o que estiver vazio —\n'
+  printf '> se um dado não está aqui, ele não existe, e inventá-lo estraga a única\n'
+  printf '> parte do relatório que é verificável.\n\n'
+
+  printf '## Identificação\n\n'
+  printf '| campo | valor |\n|---|---|\n'
+  printf '| projeto | %s |\n' "$PROJETO"
+  printf '| pasta | `%s` |\n' "$ROOT"
+  printf '| quem desenvolve | %s <%s> |\n' "${PESSOA:-(sem nome no git)}" "${EMAIL:-}"
+  printf '| instalado em | %s |\n' "${DESDE:-(desconhecido)}"
+  printf '| versão | %s |\n' "$VERSAO"
+  printf '| packs de regra | %s |\n\n' "${PACKS:-(nenhum)}"
+
+  printf '## Números\n\n'
+  printf '| medida | valor | o que significa |\n|---|---|---|\n'
+  printf '| commits bloqueados | %s | segredos que NÃO entraram no histórico |\n' "$N_BLOQ"
+  printf '| verificações rodadas | %s | desde a instalação |\n' "$N_VERIF"
+  if [ -n "$CORTADAS" ]; then
+    printf '| achados em aberto | %s+ | caminhos distintos; a lista foi cortada em: %s |\n' \
+      "$N_ABERTOS" "$CORTADAS"
+  else
+    printf '| achados em aberto | %s | caminhos distintos ainda em aberto |\n' "$N_ABERTOS"
+  fi
+  printf '| achados reincidentes | %s | voltaram depois de resolvidos |\n' "$N_REINC"
+  printf '| graves agora | %s | detecções graves na verificação de agora |\n' "$GRAVES"
+  printf '| avisos agora | %s | detecções de atenção na verificação de agora |\n\n' "$AVISOS"
+  # As duas últimas linhas contam DETECÇÕES; a de achados conta CAMINHOS. Uma
+  # detecção pode citar vários arquivos, então os números não se somam — e quem
+  # recebe o relatório vai tentar somar se ninguém disser isto.
+  printf 'As duas últimas contam **detecções**; "achados em aberto" conta\n'
+  printf '**caminhos**. Uma detecção pode citar vários arquivos, então os números\n'
+  printf 'não fecham entre si — não é erro.\n\n'
+
+  # A pedido de quê a verificação rodou. É a resposta à pergunta aberta do projeto
+  # — as rules estão sendo obedecidas? —, e ela só pode ser respondida olhando o
+  # histórico deste projeto, porque não há frota para consultar.
+  #
+  # Quem responde é o `de`, NÃO o `origem`. Medido em 18/08: uma IA rodando pelo
+  # terminal integrado do Antigravity gravou `"origem":"pessoa"`, porque aquele
+  # terminal tem TTY; e a verificação disparada por este próprio script grava
+  # `automacao` só porque `--silencioso` redireciona a saída. A coluna fica, e a
+  # legenda passa a dizer o que ela mede de verdade.
+  printf '## Quem roda a verificação\n\n'
+  printf 'Serve para saber se as regras que a ferramenta instala estão sendo\n'
+  printf 'seguidas de verdade, e quem responde isso é a coluna `de`: ela diz o que\n'
+  printf 'PEDIU a verificação, e vazio significa execução manual.\n\n'
+  printf '`origem` mede outra coisa — se a saída era um terminal. IA que roda pelo\n'
+  printf 'terminal integrado do editor aparece como `pessoa`, e verificação com a\n'
+  printf 'saída redirecionada aparece como `automacao` mesmo tendo sido pedida por\n'
+  printf 'alguém. Não leia esta coluna como "quem rodou".\n\n'
+  printf '| origem | pedido por | vezes |\n|---|---|---|\n'
+  grep '"ev":"verificacao"' "$HIST" | awk '
+    { topo = $0; sub(/,"categorias".*/, "", topo)
+      o = topo; sub(/.*"origem":"/, "", o); sub(/".*/, "", o)
+      d = topo; sub(/.*"de":"/, "", d); sub(/".*/, "", d)
+      n[o "|" (d == "" ? "(manual)" : d)]++ }
+    END { for (k in n) { split(k, p, "|"); printf "| %s | %s | %d |\n", p[1], p[2], n[k] } }
+  ' | LC_ALL=C sort
+  printf '\n'
+
+  printf '## Estado da proteção\n\n'
+  printf '| item | estado |\n|---|---|\n'
+  printf '%s' "$ULTIMA" | grep -q '"hook_ok":true' \
+    && printf '| bloqueio no commit | de pé |\n' \
+    || printf '| bloqueio no commit | **DESLIGADO** (motivo: %s) |\n' "$(val "$ULTIMA" motivo)"
+  printf '%s' "$ULTIMA" | grep -q '"gitleaks_ok":true' \
+    && printf '| detector de senha | presente |\n' \
+    || printf '| detector de senha | **AUSENTE** |\n'
+  printf '| última verificação | %s |\n\n' "$(val "$ULTIMA" em)"
+
+  printf '## Achados, com estado e reincidência\n\n'
+  if [ -n "$CORTADAS" ]; then
+    printf '> A lista destas categorias foi cortada por tamanho: **%s**. Há mais\n' "$CORTADAS"
+    printf '> caminhos afetados do que os listados aqui — o número é um piso.\n\n'
+  fi
+  if [ -n "$ACHADOS" ]; then
+    printf '| categoria | onde | estado | apareceu em | voltou |\n|---|---|---|---|---|\n'
+    printf '%s\n\n' "$ACHADOS"
+  else
+    printf 'Nenhum achado registrado.\n\n'
+  fi
+
+  printf '## Permitidos pelo projeto\n\n'
+  if [ -n "$PERMIT" ]; then
+    printf 'Achados que este projeto declarou aceitar, em `.vibe-better/permitidos`.\n'
+    printf 'Eles NÃO contam como pendência acima — e estão aqui para que quem recebe\n'
+    printf 'este relatório possa discordar da exceção.\n\n'
+    printf '| categoria | onde | motivo |\n|---|---|---|\n'
+    printf '%s\n\n' "$PERMIT"
+  else
+    printf 'Nenhuma exceção declarada.\n\n'
+  fi
+
+  printf '## Linha do tempo (mais recente primeiro)\n\n'
+  printf 'Os bloqueios só existem aqui. O commit barrado nunca aconteceu, então ele\n'
+  printf 'não está no `git log` — não há outra fonte para esta tabela.\n\n'
+  if [ "$N_EVENTOS" -gt "$TETO_TEMPO" ]; then
+    printf '> Mostrando os %s eventos mais recentes de %s: os %s mais antigos\n' \
+      "$TETO_TEMPO" "$N_EVENTOS" "$((N_EVENTOS - TETO_TEMPO))"
+    printf '> **ficaram de fora desta tabela**. As contagens acima cobrem todos.\n\n'
+  fi
+  if [ -n "$LINHA_TEMPO" ]; then
+    printf '| quando (UTC) | evento | detalhe |\n|---|---|---|\n'
+    printf '%s\n' "$LINHA_TEMPO"
+  else
+    printf 'Sem eventos registrados.\n'
+  fi
+} > "$DADOS" 2>/dev/null
+
+# Está configurado para publicar? A IA precisa saber, e a pessoa também.
+PUBLICA=""
+for f in firebase.json vercel.json netlify.toml wrangler.toml render.yaml app.yaml; do
+  [ -f "$ROOT/$f" ] && PUBLICA="$f" && break
+done
+
+# Mas presença de arquivo de deploy NÃO é o mesmo que "o relatório vai para o ar",
+# e tratar como se fosse era alarme falso na maioria dos projetos.
+#
+# O Firebase Hosting publica SÓ a pasta de `hosting.public`; o relatório nasce na
+# raiz. Com `public: "public"`, que é o layout comum, ele está FORA do que sobe —
+# e o aviso antigo dizia o contrário. O risco é real quando `public` é ".", que é
+# justamente o que aparece em projeto simples de quem não é dev.
+#
+# (O `.vibe-better/` inteiro já está coberto de graça: o `ignore` padrão do
+# `firebase init` traz `**/.*`, que exclui pasta começada em ponto. O histórico,
+# que é o arquivo com caminho e achado de tudo, não sobe.)
+#
+# Falha FECHADO: formato inesperado, vários sites, `public` ausente — não
+# conseguindo determinar, avisa. Só o caso comprovadamente seguro fica calado.
+NA_PASTA_PUBLICADA=1
+if [ "$PUBLICA" = "firebase.json" ]; then
+  FB_PUB="$(awk '
+    /"hosting"/ { dentro = 1 }
+    dentro && match($0, /"public"[[:space:]]*:[[:space:]]*"[^"]*"/) {
+      v = substr($0, RSTART, RLENGTH)
+      sub(/^"public"[[:space:]]*:[[:space:]]*"/, "", v); sub(/"$/, "", v)
+      print v
+    }
+  ' "$ROOT/firebase.json" 2>/dev/null)"
+  # Só fica calado se ACHOU pasta e NENHUMA delas é a raiz.
+  if [ -n "$FB_PUB" ] && ! printf '%s\n' "$FB_PUB" | grep -qx '\.\|\./'; then
+    NA_PASTA_PUBLICADA=0
+  fi
+fi
+
+printf '  %s✓ Fatos preparados em %s.vibe-better/relatorio-dados.md%s\n' "$G" "$B" "$Z"
+printf '  %s%s verificação(ões), %s bloqueio(s), %s achado(s) em aberto.%s\n\n' \
+  "$D" "$N_VERIF" "$N_BLOQ" "$N_ABERTOS" "$Z"
+
+# -----------------------------------------------------------------------------
+# 3 · O prompt
+# -----------------------------------------------------------------------------
+# Rente à margem e entre linhas de pontos, como os outros três pontos em que este
+# projeto oferece texto para colar. Indentado, a seleção com o mouse leva espaços
+# de sobra; sem delimitador, quem não é técnico não sabe onde começa e termina.
+# Se alguém "arrumar" o alinhamento, quebra os dois.
+printf '  %sCopie o texto abaixo e cole na sua IA, aqui nesta pasta:%s\n\n' "$B" "$Z"
+cat <<'PROMPT'
+.......................................................................
+Gere o relatório do Vibe Better para este projeto. Siga o playbook
+.vibe-better/playbooks/relatorio.md do começo ao fim.
+
+Em resumo: leia .vibe-better/relatorio-dados.md e copie os números e datas
+de lá SEM recalcular, examine o projeto para descrever o que ele é e o que
+ele conversa com o mundo, e escreva o arquivo relatorio-vibe-better.html.
+
+Não inclua valor de senha, chave ou token; não inclua trecho de código; e
+não inclua dado de usuário do aplicativo. Quando terminar, me diga em
+português simples o que você encontrou de mais importante.
+.......................................................................
+PROMPT
+printf '\n'
+
+if [ -n "$PUBLICA" ] && [ "$NA_PASTA_PUBLICADA" = "1" ]; then
+  # O caso perigoso, e o público desta ferramenta é exatamente quem o comete:
+  # ignorado pelo git NÃO é protegido de deploy. O comando de publicar sobe a
+  # pasta, e o relatório viraria uma URL pública com o inventário do projeto.
+  printf '  %s%s⚠  Este projeto publica a pasta onde o relatório nasce (%s).%s\n' "$Y" "$B" "$PUBLICA" "$Z"
+  printf '  %sEle não vai para o git, mas VAI para o ar quando você publicar.%s\n' "$Y" "$Z"
+  if [ "$PUBLICA" = "firebase.json" ]; then
+    printf '  %sAcrescente ao "ignore" do firebase.json:%s\n' "$Y" "$Z"
+    printf '  %s  "relatorio-vibe-better.html"%s\n' "$B" "$Z"
+    printf '  %sOu apague o arquivo depois de entregar a quem pediu.%s\n\n' "$Y" "$Z"
+  else
+    printf '  %sApague o arquivo depois de entregar a quem pediu.%s\n\n' "$Y" "$Z"
+  fi
+else
+  printf '  %sO relatório não vai para o git. Depois de entregar, apague.%s\n\n' "$D" "$Z"
+fi
+
+if [ "${GRAVES:-0}" -gt 0 ]; then
+  printf '  %sHá %s item(ns) grave(s) em aberto. Ninguém foi avisado — este é o%s\n' "$Y" "$GRAVES" "$Z"
+  printf '  %sarquivo para levar ao time de segurança.%s\n\n' "$Y" "$Z"
+fi

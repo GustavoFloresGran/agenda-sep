@@ -1,0 +1,4 @@
+# >>> vibe-better 0.1.0 — não edite dentro deste bloco >>>
+# Hooks precisam de LF mesmo no Windows: com CRLF o git não consegue
+.githooks/** text eol=lf
+# <<< vibe-better <<<
