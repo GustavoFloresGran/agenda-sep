@@ -17,7 +17,6 @@
 // ---------- Configuração ----------
 var URL_PAINEL = 'https://gustavofloresgran.github.io/agenda-sep/painel-gas.html';
 var ID_FORM = '1r08QpTOFI-lBGK5dTqDz-kTOJ3RdTy_KWMRq89cSQTQ';
-var ID_RESPOSTAS = '1c-6UqV6Rm94kMzh8eCAvSk81eua24WDbAIvbPeBVz-I';
 
 var COLECOES = ['abordagens', 'categorias', 'salas', 'supervisores', 'alunos', 'pacientes',
   'vinculos', 'sessoes', 'casos', 'mensagens', 'usuarios', 'logs'];
@@ -148,9 +147,8 @@ function carregar_(json) {
   var u = q.usuario;
   if (u.papel === 'aluno') st = filtrarParaAluno_(st, u.alunoId, u);
   registrarAcesso_(q.email, 'Abriu o painel', u.papel);
-  var pendentes = u.papel === 'secretaria' ? Math.max(0, abaRespostas_().getLastRow() - 1) : 0;
-  var riscoPendente = u.papel === 'secretaria' ? contarRiscoPendente_() : 0;
-  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: pendentes, riscoPendente: riscoPendente });
+  var resp = u.papel === 'secretaria' ? situacaoRespostas_() : { pendentes: 0, riscoPendente: 0, problema: '' };
+  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: resp.pendentes, riscoPendente: resp.riscoPendente, avisoRespostas: resp.problema });
 }
 
 /** Primeiro uso: grava o estado inicial (dados fictícios). Só o dono do script, e só com o banco vazio. */
@@ -586,8 +584,49 @@ function aba_(nome) {
   var ss = banco_();
   return ss.getSheetByName(nome) || ss.insertSheet(nome);
 }
+/**
+ * A planilha de respostas é a que estiver ligada ao formulário agora (não um endereço fixo):
+ * se ela for trocada ou recriada, o sistema acompanha.
+ */
 function abaRespostas_() {
-  return SpreadsheetApp.openById(ID_RESPOSTAS).getSheets()[0];
+  var form = FormApp.openById(ID_FORM);
+  var ss = null;
+  try {
+    ss = SpreadsheetApp.openById(form.getDestinationId());
+  } catch (e) {
+    ss = null;
+  }
+  if (!ss) throw new Error('SEM_PLANILHA_RESPOSTAS');
+  var url = form.getPublishedUrl().replace(/\/viewform.*$/, '');
+  var aba = ss.getSheets().filter(function (sh) {
+    try { return String(sh.getFormUrl() || '').indexOf(url) === 0; } catch (e) { return false; }
+  })[0];
+  return aba || ss.getSheets()[0];
+}
+
+/** Contagens para o painel; sem planilha de respostas, o painel abre e mostra o aviso. */
+function situacaoRespostas_() {
+  try {
+    var sh = abaRespostas_();
+    return { pendentes: Math.max(0, sh.getLastRow() - 1), riscoPendente: contarRiscoPendente_(), problema: '' };
+  } catch (e) {
+    registrarAcesso_('', 'Planilha de respostas indisponível', String(e && e.message || e).slice(0, 200));
+    return { pendentes: 0, riscoPendente: 0, problema: 'A planilha de respostas do formulário não foi encontrada (foi apagada ou desligada do formulário). Novas inscrições não chegam ao sistema. Peça ao administrador para executar recriarPlanilhaDeRespostas no editor.' };
+  }
+}
+
+/**
+ * Cria uma planilha de respostas nova e liga ao formulário (execute no editor).
+ * Use quando a planilha de respostas for apagada por engano.
+ */
+function recriarPlanilhaDeRespostas() {
+  exigirDono_();
+  var form = FormApp.openById(ID_FORM);
+  try { form.removeDestination(); } catch (e) { /* já estava desligado */ }
+  var ss = SpreadsheetApp.create('Agenda SEP — Respostas da inscrição (DADOS SENSÍVEIS)');
+  form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+  registrarAcesso_(Session.getEffectiveUser().getEmail(), 'Recriou a planilha de respostas', ss.getId());
+  Logger.log('Planilha de respostas recriada: ' + ss.getUrl() + '. Mova-a para a pasta do sistema e não a compartilhe.');
 }
 function comTrava_(fn) {
   var trava = LockService.getScriptLock();

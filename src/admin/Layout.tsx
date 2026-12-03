@@ -13,6 +13,7 @@ export default function AdminLayout() {
   const con = useConexao()
   const pendentes = con.tipo === 'ok' ? con.pendentes : 0
   const riscoPendente = con.tipo === 'ok' ? con.riscoPendente : 0
+  const avisoRespostas = con.tipo === 'ok' ? con.avisoRespostas : ''
   const podeEditar = u?.papel === 'secretaria'
   useEffect(() => {
     if (!podeEditar) return
@@ -101,6 +102,7 @@ export default function AdminLayout() {
               </>
             )}
           </div>
+          {avisoRespostas && <div className="aviso crit">{avisoRespostas}</div>}
           {riscoPendente > 0 && (
             <div className="aviso crit">
               <b>

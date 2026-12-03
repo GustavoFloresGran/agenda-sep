@@ -70,6 +70,7 @@ Quando o `Code.gs` mudar, cole o arquivo novo no editor e salve. Depois, em **Im
 
 - **Todo mês:** execute **testarAvisoDeRisco** no editor e confirme que o e-mail chegou. Falhas de envio também aparecem na aba `acessos`, como "FALHA no aviso de risco".
 - **Todo semestre:** em Configurações → Usuários, bloqueie os alunos que saíram e revise quem tem "Somente leitura", que vê os dados de saúde.
+- **Se a planilha de respostas for apagada:** o painel abre com um aviso vermelho. Execute **recriarPlanilhaDeRespostas** no editor: ela cria uma planilha nova, liga ao formulário e o sistema passa a usá-la sozinho.
 - **Pedido de exclusão (LGPD):** com o atendimento encerrado, abra o paciente e clique em **Excluir dados (LGPD)**. Use só depois da confirmação do Jurídico & DPO.
 
 ## Antes de usar com dados reais

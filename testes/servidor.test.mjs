@@ -170,6 +170,20 @@ teste('exclusão LGPD apaga dados pessoais, casos, mensagens e o nome no histór
   assert.ok(!depois.logs.some((l) => l.alvo === livre.nome))
 })
 
+teste('planilha de respostas apagada: o painel abre com aviso, e o dono recria', () => {
+  const g = novoGoogle()
+  g.ctx.__apagadas.push('respostas')
+  const r = g.api('carregar', null)
+  assert.equal(r.tipo, 'ok')
+  assert.match(r.avisoRespostas, /recriarPlanilhaDeRespostas/)
+  falha(() => g.api('respostasNovas', null), 'SEM_PLANILHA_RESPOSTAS')
+  g.como('')
+  falha(() => g.run('recriarPlanilhaDeRespostas()'), 'restrita')
+  g.como(DONO)
+  g.run('recriarPlanilhaDeRespostas()')
+  assert.equal(g.api('carregar', null).avisoRespostas, '')
+})
+
 teste('valor gigante é recusado antes de corromper a planilha', () => {
   const g = novoGoogle()
   const p = g.api('carregar', null).state.pacientes[0]

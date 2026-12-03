@@ -4,7 +4,7 @@ import { importarInscricoes } from '../actions'
 import { exemploCSV, interpretar, type LinhaImportada } from '../importForm'
 import { nomeCat } from '../lookup'
 import { chamar, noServidor } from '../backend'
-import { esperarSalvamento, setPendentes, useStore } from '../store'
+import { esperarSalvamento, mensagemErro, setPendentes, useStore } from '../store'
 import { Badge, toast } from '../ui'
 import { fmtDataHora, idade, linkFormulario, slotCurto } from '../util'
 
@@ -28,7 +28,7 @@ export default function Importar() {
       const comRisco = linhas.slice(1).filter((l) => l.some((cel) => risco.some((r) => String(cel).includes(r)))).length
       setPendentes(Math.max(0, linhas.length - 1), comRisco)
     } catch (e) {
-      toast(`Não foi possível ler a planilha: ${e instanceof Error ? e.message : e}`)
+      toast(`Não foi possível ler a planilha: ${mensagemErro(e)}`)
     } finally {
       setBuscando(false)
     }

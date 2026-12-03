@@ -53,7 +53,7 @@ const avisar = () => ouvintes.forEach((f) => f())
 export type Conexao =
   | { tipo: 'local' }
   | { tipo: 'carregando' }
-  | { tipo: 'ok'; pendentes: number; riscoPendente: number }
+  | { tipo: 'ok'; pendentes: number; riscoPendente: number; avisoRespostas: string }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
   | { tipo: 'login'; aviso?: string }
@@ -65,12 +65,14 @@ const setConexao = (c: Conexao) => {
 }
 
 type Resposta =
-  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number; riscoPendente?: number }
+  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number; riscoPendente?: number; avisoRespostas?: string }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
 
-function mensagemErro(e: unknown): string {
+export function mensagemErro(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e)
+  if (m.includes('SEM_PLANILHA_RESPOSTAS'))
+    return 'A planilha de respostas do formulário não foi encontrada. Peça ao administrador para executar recriarPlanilhaDeRespostas no editor do Apps Script.'
   if (m.includes('SEM_IDENTIDADE'))
     return 'O Google não informou ao sistema qual conta está acessando. Isso acontece quando a conta é de outra organização do Google (por exemplo, um domínio de alunos separado do domínio da equipe).'
   return m
@@ -84,7 +86,7 @@ export async function conectar() {
     if (r.tipo === 'ok') {
       state = r.state
       usuario = r.usuario
-      setConexao({ tipo: 'ok', pendentes: r.pendentes, riscoPendente: r.riscoPendente ?? 0 })
+      setConexao({ tipo: 'ok', pendentes: r.pendentes, riscoPendente: r.riscoPendente ?? 0, avisoRespostas: r.avisoRespostas ?? '' })
     } else setConexao(r)
   } catch (e) {
     if (String(e instanceof Error ? e.message : e).includes('SEM_IDENTIDADE')) {

@@ -2,6 +2,7 @@
 (function (G) {
   function Sheet(name, parent) { this.name = name; this.parent = parent; this.rows = []; this.maxR = 1000; this.maxC = 26; }
   Sheet.prototype.getName = function () { return this.name; };
+  Sheet.prototype.getFormUrl = function () { return null; };
   Sheet.prototype.getParent = function () { return this.parent; };
   Sheet.prototype.getLastRow = function () { var n = 0; this.rows.forEach(function (r, i) { if (r && r.some(function (x) { return x !== ''; })) n = i + 1; }); return n; };
   Sheet.prototype.getLastColumn = function () { var n = 0; this.rows.forEach(function (r) { if (r) r.forEach(function (x, j) { if (x !== '') n = Math.max(n, j + 1); }); }); return n; };
@@ -43,12 +44,14 @@
   SS.prototype.getSpreadsheetTimeZone = function () { return 'America/Sao_Paulo'; };
 
   var planilhas = {};
+  G.__apagadas = [];
+  G.__destino = 'respostas';
   G.__planilhas = planilhas;
   G.__usuarioAtivo = 'secretaria@gran.com';
   G.__dono = 'secretaria@gran.com';
   G.SpreadsheetApp = {
     create: function (n) { var id = 'ss' + Object.keys(planilhas).length; return (planilhas[id] = new SS(id, n)); },
-    openById: function (id) { if (!planilhas[id]) planilhas[id] = new SS(id, id); return planilhas[id]; },
+    openById: function (id) { if (!id || G.__apagadas.indexOf(id) >= 0) throw new Error('Documento ' + id + ' ausente'); if (!planilhas[id]) planilhas[id] = new SS(id, id); return planilhas[id]; },
   };
   var props = {}; G.__props = props;
   G.PropertiesService = { getScriptProperties: function () { return { getProperty: function (k) { return props[k] || null; }, setProperty: function (k, v) { props[k] = v; } }; } };
@@ -81,7 +84,7 @@
   G.__falharEmail = false;
   G.MailApp = { getRemainingDailyQuota: function () { return 100; }, sendEmail: function (a, b, c) { if (G.__falharEmail) throw new Error('falha simulada'); G.__emails.push([a, b, c]); } };
   G.__formResponses = [];
-  G.FormApp = { openById: function () { return { getResponses: function () { return G.__formResponses; }, deleteResponse: function (id) { G.__formResponses = G.__formResponses.filter(function (r) { return r.getId() !== id; }); } }; } };
+  G.FormApp = { DestinationType: { SPREADSHEET: 1 }, openById: function () { return { getDestinationId: function () { return G.__destino; }, getPublishedUrl: function () { return 'https://docs.google.com/forms/d/e/X/viewform'; }, removeDestination: function () { G.__destino = null; }, setDestination: function (t, id) { G.__destino = id; }, getResponses: function () { return G.__formResponses; }, deleteResponse: function (id) { G.__formResponses = G.__formResponses.filter(function (r) { return r.getId() !== id; }); } }; } };
   var cache = {};
   G.CacheService = { getScriptCache: function () { return { get: function (k) { return k in cache ? cache[k] : null; }, put: function (k, v) { cache[k] = String(v); }, remove: function (k) { delete cache[k]; } }; } };
   G.__cache = cache;
