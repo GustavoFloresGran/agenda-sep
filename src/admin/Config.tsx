@@ -308,7 +308,7 @@ function Salas() {
   )
 }
 
-const ROTULO_PAPEL: Record<Papel, string> = { secretaria: 'Secretária (acesso total)', aluno: 'Aluno (só o próprio cadastro e pacientes)', leitura: 'Somente leitura' }
+const ROTULO_PAPEL: Record<Papel, string> = { secretaria: 'Secretária (acesso total)', aluno: 'Aluno (só o próprio cadastro e pacientes)', leitura: 'Somente leitura (vê tudo, inclusive dados de saúde)' }
 
 function Usuarios() {
   const s = useStore()

@@ -9,25 +9,26 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "build:single": "tsc -b && vite build --mode single",
-    "build:gas": "tsc -b && vite build --mode gas"
+    "build:gas": "tsc -b && vite build --mode gas",
+    "test": "node testes/servidor.test.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.30.6"
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.13.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.3",
+    "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^9.13.0",
     "eslint-plugin-react-hooks": "^5.0.0",
     "eslint-plugin-react-refresh": "^0.4.14",
     "globals": "^15.11.0",
     "typescript": "~5.6.2",
     "typescript-eslint": "^8.11.0",
-    "vite": "^5.4.10",
+    "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

@@ -16,6 +16,7 @@ export default function Importar() {
   const [feitas, setFeitas] = useState<number | null>(null)
   const [buscando, setBuscando] = useState(false)
   const [limpeza, setLimpeza] = useState('')
+  const [confirmando, setConfirmando] = useState('')
 
   // No painel da equipe, as respostas são lidas direto da planilha do formulário.
   async function buscarRespostas() {
@@ -23,7 +24,9 @@ export default function Importar() {
     try {
       const linhas = await chamar<string[][]>('respostasNovas')
       carregar(linhas, 'planilha do formulário')
-      setPendentes(Math.max(0, linhas.length - 1))
+      const risco = s.categorias.filter((c) => c.triagem).map((c) => c.nome)
+      const comRisco = linhas.slice(1).filter((l) => l.some((cel) => risco.some((r) => String(cel).includes(r)))).length
+      setPendentes(Math.max(0, linhas.length - 1), comRisco)
     } catch (e) {
       toast(`Não foi possível ler a planilha: ${e instanceof Error ? e.message : e}`)
     } finally {
@@ -58,6 +61,20 @@ export default function Importar() {
     a.click()
     URL.revokeObjectURL(url)
   }
+  /** Resposta que não pode ser importada (ex.: sem autorização LGPD): sai da planilha e do formulário. */
+  async function descartar(l: LinhaImportada) {
+    // Dois cliques: o primeiro só pede a confirmação.
+    if (confirmando !== l.origemId) return setConfirmando(l.origemId)
+    setConfirmando('')
+    try {
+      const r = await chamar<{ planilha: number; formulario: number }>('removerRespostas', [l.origemId])
+      setLimpeza(`Resposta descartada: ${r.planilha} linha apagada da planilha e ${r.formulario} do formulário.`)
+      buscarRespostas()
+    } catch (e) {
+      toast(`Não foi possível descartar: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+
   function importar() {
     const n = importarInscricoes(novas.map((l) => ({ dados: l.dados!, entrada: l.entrada, origemId: l.origemId })))
     setFeitas(n)
@@ -211,6 +228,11 @@ export default function Importar() {
                           {[...l.erros, ...l.avisos].map((t) => (
                             <span key={t}>{t}</span>
                           ))}
+                          {noServidor && l.erros.length > 0 && !repetida && (
+                            <button className={confirmando === l.origemId ? 'btn sm danger' : 'btn sm'} onClick={() => descartar(l)}>
+                              {confirmando === l.origemId ? 'Confirmar: apagar da planilha e do formulário' : 'Descartar resposta'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { alterarDoc, encerrarPaciente, reativarPaciente, registrarVisualizacao, salvarPaciente } from '../actions'
 import { nomeAb, nomeAluno, nomeCat, nomeSala, nomeSup } from '../lookup'
 import { contagemFaltas, docsPendentes } from '../rules'
-import { useStore } from '../store'
+import { excluirDadosPaciente, useStore } from '../store'
 import type { DocItem, Paciente, StatusPaciente as SP } from '../types'
 import { Avatar, Badge, Modal, SlotGrid, StatusPaciente, StatusSessao, Urgencia, toast } from '../ui'
 import { fmtData, fmtDataHora, fmtTelefone, idade, slotLabel } from '../util'
@@ -133,6 +133,7 @@ export function PacienteDetalhe() {
   const [sessao, setSessao] = useState<string | null>(null)
   const [encerrar, setEncerrar] = useState(false)
   const [editar, setEditar] = useState(false)
+  const [excluir, setExcluir] = useState(false)
   useEffect(() => {
     if (id && s.pacientes.some((p) => p.id === id)) registrarVisualizacao(id)
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -180,6 +181,11 @@ export function PacienteDetalhe() {
           {p.status !== 'encerrado' && (
             <button className="btn danger" onClick={() => setEncerrar(true)}>
               Encerrar atendimento
+            </button>
+          )}
+          {p.status === 'encerrado' && p.nome !== 'Paciente excluído (LGPD)' && (
+            <button className="btn danger" onClick={() => setExcluir(true)}>
+              Excluir dados (LGPD)
             </button>
           )}
         </div>
@@ -321,7 +327,50 @@ export function PacienteDetalhe() {
       {sessao && <SessaoModal id={sessao} onClose={() => setSessao(null)} />}
       {encerrar && <EncerrarModal p={p} onClose={() => setEncerrar(false)} />}
       {editar && <EditarModal p={p} onClose={() => setEditar(false)} />}
+      {excluir && <ExcluirModal p={p} onClose={() => setExcluir(false)} />}
     </>
+  )
+}
+
+/** Pedido de exclusão (LGPD): só para atendimento encerrado, com o nome digitado como confirmação. */
+function ExcluirModal({ p, onClose }: { p: Paciente; onClose: () => void }) {
+  const [nome, setNome] = useState('')
+  const [ocupado, setOcupado] = useState(false)
+  const [erro, setErro] = useState('')
+  async function confirmar() {
+    setOcupado(true)
+    setErro('')
+    try {
+      await excluirDadosPaciente(p.id, nome)
+      toast('Dados pessoais excluídos')
+      onClose()
+    } catch (e) {
+      setErro(String(e instanceof Error ? e.message : e).replace(/^(Error|Exception):\s*/, ''))
+      setOcupado(false)
+    }
+  }
+  return (
+    <Modal titulo="Excluir dados pessoais (LGPD)" onClose={onClose}>
+      <p>
+        Use só quando a pessoa pedir a exclusão e o Jurídico & DPO tiver confirmado que os registros podem ser apagados. <b>Não dá para desfazer.</b>
+      </p>
+      <p className="small muted">
+        Saem nome, contatos, dados de saúde, responsável, foto, documentos, casos e mensagens deste paciente, e o nome dele no histórico. Ficam as sessões e os vínculos, sem identificação, para a estatística do serviço.
+      </p>
+      <label className="field">
+        <span>Para confirmar, digite o nome completo: {p.nome}</span>
+        <input id="exc-nome" type="text" value={nome} onChange={(e) => setNome(e.target.value)} />
+      </label>
+      {erro && <p className="aviso crit small">{erro}</p>}
+      <div className="row">
+        <button className="btn danger" disabled={ocupado || nome.trim() !== p.nome.trim()} onClick={confirmar}>
+          {ocupado ? 'Excluindo…' : 'Excluir definitivamente'}
+        </button>
+        <button className="btn" onClick={onClose}>
+          Cancelar
+        </button>
+      </div>
+    </Modal>
   )
 }
 

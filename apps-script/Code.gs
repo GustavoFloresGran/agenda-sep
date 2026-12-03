@@ -105,15 +105,39 @@ function doGet() {
 }
 
 // =====================================================================
-// API chamada pelo painel (google.script.run). Entradas e saídas em texto JSON.
+// API chamada pelo painel. Entradas e saídas em texto JSON.
+//
+// PORTA ÚNICA, FECHADA POR PADRÃO: toda função sem "_" no fim pode ser chamada pela
+// página por qualquer visitante (o portal dos alunos é público). Por isso as funções de
+// dados terminam em "_" (privadas) e só são alcançadas por `api`, que aceita apenas o que
+// está em ROTAS. Função nova de dados: crie com "_" e acrescente aqui — esquecer de
+// acrescentar a deixa inacessível, nunca exposta.
+// Cada função privada confere quem está acessando (quemEsta_, exigirSecretaria_).
 // =====================================================================
+
+var ROTAS = {
+  carregar: function (j) { return carregar_(j); },
+  inicializar: function (j) { return inicializar_(j); },
+  salvar: function (j) { return salvar_(j); },
+  respostasNovas: function (j) { return respostasNovas_(j); },
+  removerRespostas: function (j) { return removerRespostas_(j); },
+  excluirDadosPaciente: function (j) { return excluirDadosPaciente_(j); },
+  pedirCodigo: function (j) { return pedirCodigo_(j); },
+  confirmarCodigo: function (j) { return confirmarCodigo_(j); },
+  sair: function (j) { return sair_(j); },
+};
+
+function api(fn, json) {
+  if (typeof fn !== 'string' || !Object.prototype.hasOwnProperty.call(ROTAS, fn)) throw new Error('Operação desconhecida.');
+  return ROTAS[fn](json);
+}
 
 // Toda chamada chega como {t: sessão do login por código (ou vazio), d: dados}.
 function env_(json) {
   try { return JSON.parse(json || '{}'); } catch (e) { return {}; }
 }
 
-function carregar(json) {
+function carregar_(json) {
   var q = quemEsta_(env_(json).t);
   if (!ler_('usuarios').length) return JSON.stringify({ tipo: 'vazio', dono: q.dono, email: q.email });
   if (!q.usuario) {
@@ -125,11 +149,12 @@ function carregar(json) {
   if (u.papel === 'aluno') st = filtrarParaAluno_(st, u.alunoId, u);
   registrarAcesso_(q.email, 'Abriu o painel', u.papel);
   var pendentes = u.papel === 'secretaria' ? Math.max(0, abaRespostas_().getLastRow() - 1) : 0;
-  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: pendentes });
+  var riscoPendente = u.papel === 'secretaria' ? contarRiscoPendente_() : 0;
+  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: pendentes, riscoPendente: riscoPendente });
 }
 
 /** Primeiro uso: grava o estado inicial (dados fictícios). Só o dono do script, e só com o banco vazio. */
-function inicializar(json) {
+function inicializar_(json) {
   var e = env_(json);
   var q = quemEsta_(e.t);
   if (!q.dono) throw new Error('Só o dono do sistema pode inicializar o banco.');
@@ -145,7 +170,7 @@ function inicializar(json) {
   return JSON.stringify({ ok: true });
 }
 
-function salvar(json) {
+function salvar_(json) {
   var e = env_(json);
   var q = quemEsta_(e.t);
   if (!q.usuario) throw new Error('SEM_ACESSO');
@@ -169,7 +194,8 @@ function salvar(json) {
     comTrava_(function () {
       var atual = ler_('alunos').filter(function (a) { return a.id === q.usuario.alunoId; })[0];
       if (!atual) throw new Error('Cadastro não encontrado.');
-      CAMPOS_DO_ALUNO.forEach(function (k) { if (k in proprio) atual[k] = proprio[k]; });
+      var limpo = validarCamposDoAluno_(proprio);
+      CAMPOS_DO_ALUNO.forEach(function (k) { if (k in limpo) atual[k] = limpo[k]; });
       gravarColecao_('alunos', [atual], []);
     });
     registrarAcesso_(q.email, 'Aluno atualizou o próprio cadastro', CAMPOS_DO_ALUNO.join(', '));
@@ -180,7 +206,7 @@ function salvar(json) {
 }
 
 /** Respostas do formulário ainda não importadas (cabeçalho + linhas, como aparecem na planilha). */
-function respostasNovas(json) {
+function respostasNovas_(json) {
   exigirSecretaria_(env_(json).t);
   var sh = abaRespostas_();
   if (sh.getLastRow() < 1) return JSON.stringify([]);
@@ -188,7 +214,7 @@ function respostasNovas(json) {
 }
 
 /** Apaga da planilha de respostas e do próprio formulário o que já entrou no banco. */
-function removerRespostas(json) {
+function removerRespostas_(json) {
   var e = env_(json);
   var q = exigirSecretaria_(e.t);
   var ids = {};
@@ -226,6 +252,47 @@ function removerRespostas(json) {
   return JSON.stringify({ planilha: apagadas, formulario: noForm });
 }
 
+/**
+ * Pedido de exclusão (LGPD): apaga os dados pessoais do paciente e o que os repete.
+ * Mantém só o que não identifica ninguém (sessões e vínculos, para a estatística do serviço).
+ * Exige a Secretária e o nome digitado igual ao do cadastro.
+ */
+function excluirDadosPaciente_(json) {
+  var e = env_(json);
+  var q = exigirSecretaria_(e.t);
+  var d = e.d || {};
+  var id = String(d.id || '');
+  var r = comTrava_(function () {
+    var p = ler_('pacientes').filter(function (x) { return x.id === id; })[0];
+    if (!p) throw new Error('Paciente não encontrado.');
+    if (String(d.confirmacao || '').trim() !== String(p.nome || '').trim()) throw new Error('O nome digitado não confere com o cadastro.');
+    var emAndamento = ler_('vinculos').some(function (v) { return v.pacienteId === id && (v.status === 'ativo' || v.status === 'aguardando'); });
+    if (emAndamento) throw new Error('Encerre o atendimento deste paciente antes de excluir os dados.');
+    var nome = String(p.nome || '');
+    var tel = String(p.telefone || '').replace(/\D/g, '');
+    var anonimo = { id: p.id, nome: 'Paciente excluído (LGPD)', nascimento: '1900-01-01', status: 'encerrado',
+      criadoEm: p.criadoEm, entradaFila: p.entradaFila, urgencia: p.urgencia, categorias: [], disponibilidade: [], docs: [],
+      telefone: '', email: '', genero: '', renda: '', emergNome: '', emergTel: '', motivo: '', atendPsico: false,
+      acompPsiq: false, abordagemManual: false };
+    // A linha é regravada inteira: toda coluna que não está no objeto anônimo fica vazia
+    // (diagnóstico, medicamento, responsável, foto, contatos…).
+    gravarColecao_('pacientes', [anonimo], []);
+    var casos = ler_('casos').filter(function (c) { return c.pacienteId === id; }).map(function (c) { return c.id; });
+    gravarColecao_('casos', [], casos);
+    var msgs = ler_('mensagens').filter(function (m) {
+      return (nome && m.nomePara === nome) || (tel && String(m.para || '').replace(/\D/g, '') === tel);
+    }).map(function (m) { return m.id; });
+    gravarColecao_('mensagens', [], msgs);
+    // O histórico guarda o nome no campo "alvo": troca pelo identificador.
+    var logs = ler_('logs').filter(function (l) { return nome && l.alvo === nome; });
+    logs.forEach(function (l) { l.alvo = 'Paciente ' + id + ' (excluído)'; });
+    if (logs.length) gravarColecao_('logs', logs, []);
+    return { casos: casos.length, mensagens: msgs.length, historico: logs.length };
+  });
+  registrarAcesso_(q.email, 'Excluiu dados pessoais de paciente (LGPD)', id + ' · ' + r.casos + ' caso(s), ' + r.mensagens + ' mensagem(ns), ' + r.historico + ' linha(s) do histórico');
+  return JSON.stringify(r);
+}
+
 // =====================================================================
 // Login por código (alunos com e-mail de outra organização do Google)
 // =====================================================================
@@ -247,11 +314,16 @@ function hash_(t) {
 }
 
 /** Envia um código de 6 dígitos ao e-mail, se for de um aluno liberado. A resposta é sempre a mesma. */
-function pedirCodigo(json) {
+function pedirCodigo_(json) {
   var email = String((env_(json).d || {}).email || '').trim().toLowerCase();
   var cache = CacheService.getScriptCache();
   var generica = JSON.stringify({ ok: true });
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return generica;
+  // Já no limite? Responde na hora, sem trava e sem espera: uma enxurrada de pedidos não
+  // pode ocupar as vagas de execução que o portal da equipe também usa.
+  if (Number(cache.get('lim:geral') || 0) >= PEDIDOS_GERAIS_POR_HORA || Number(cache.get('lim:' + email) || 0) >= PEDIDOS_POR_HORA) {
+    return generica;
+  }
   // Contadores atualizados com trava, para pedidos simultâneos não escaparem do limite.
   var bloqueio = comTrava_(function () {
     var geral = Number(cache.get('lim:geral') || 0);
@@ -264,7 +336,6 @@ function pedirCodigo(json) {
   });
   if (bloqueio) {
     registrarAcesso_(email, 'Código bloqueado (muitos pedidos)', bloqueio === 'geral' ? 'limite geral' : 'limite do e-mail');
-    esperaAleatoria_();
     return generica;
   }
   var u = usuarioPorEmail_(email, true);
@@ -276,16 +347,23 @@ function pedirCodigo(json) {
   var digitos = hash_(Utilities.getUuid() + Utilities.getUuid()).replace(/\D/g, '');
   var codigo = (digitos + '000000').slice(0, 6);
   cache.put('cod:' + email, JSON.stringify({ h: hash_(email + ':' + codigo), n: 0 }), CODIGO_MINUTOS * 60);
-  MailApp.sendEmail(email, 'SEP: seu código de acesso ' + codigo,
-    'Seu código de acesso ao painel do Serviço-Escola de Psicologia é:\n\n' + codigo + '\n\n' +
-    'Ele vale por ' + CODIGO_MINUTOS + ' minutos. Se não foi você que pediu, ignore este e-mail.\n\n' +
-    'Mensagem automática do Agenda SEP.');
+  try {
+    // O código vai só no corpo: no assunto ele apareceria na notificação do celular.
+    MailApp.sendEmail(email, 'SEP: seu código de acesso',
+      'Seu código de acesso ao painel do Serviço-Escola de Psicologia é:\n\n' + codigo + '\n\n' +
+      'Ele vale por ' + CODIGO_MINUTOS + ' minutos. Se não foi você que pediu, ignore este e-mail.\n\n' +
+      'Mensagem automática do Agenda SEP.');
+  } catch (e) {
+    // Falha no envio: registra e responde igual (um erro aqui revelaria que o e-mail está cadastrado).
+    registrarAcesso_(email, 'FALHA ao enviar código', String(e && e.message || e).slice(0, 200));
+    return generica;
+  }
   registrarAcesso_(email, 'Código enviado', '');
   return generica;
 }
 
 /** Confere o código e cria a sessão do aluno. */
-function confirmarCodigo(json) {
+function confirmarCodigo_(json) {
   var d = env_(json).d || {};
   var email = String(d.email || '').trim().toLowerCase();
   var codigo = String(d.codigo || '').replace(/\D/g, '');
@@ -323,7 +401,7 @@ function confirmarCodigo(json) {
   return JSON.stringify({ token: token });
 }
 
-function sair(json) {
+function sair_(json) {
   var t = env_(json).t;
   if (t) CacheService.getScriptCache().remove('ses:' + t);
   return JSON.stringify({ ok: true });
@@ -342,13 +420,45 @@ function aoReceberInscricao(e) {
   });
   var risco = marcadas.some(function (m) { return CATEGORIAS_RISCO.indexOf(m) >= 0; });
   if (!risco) return;
+  enviarAvisoDeRisco_('Chegou uma inscrição pelo formulário que marcou uma categoria de risco.');
+}
+
+/**
+ * Avisa a equipe por e-mail (sem nome nem dados de saúde). Se o envio falhar, fica registrado em
+ * "acessos" — e o painel mostra a contagem de inscrições de risco ainda não importadas de qualquer jeito.
+ */
+function enviarAvisoDeRisco_(motivo) {
   var cfg = lerConfig_();
   var para = cfg.emailSep || Session.getEffectiveUser().getEmail();
-  // Sem nome nem dados de saúde no e-mail: só o aviso para abrir o painel.
-  MailApp.sendEmail(para, 'SEP: nova inscrição com sinal de risco',
-    'Chegou uma inscrição pelo formulário que marcou uma categoria de risco.\n\n' +
-    'Abra o painel, importe as inscrições e avalie o Caso de triagem (POP 9.2):\n' +
-    ScriptApp.getService().getUrl() + '\n\nMensagem automática do Agenda SEP.');
+  try {
+    if (MailApp.getRemainingDailyQuota() < 1) throw new Error('cota diária de e-mails esgotada');
+    MailApp.sendEmail(para, 'SEP: nova inscrição com sinal de risco',
+      motivo + '\n\nAbra o painel, importe as inscrições e avalie o Caso de triagem (POP 9.2):\n' +
+      ScriptApp.getService().getUrl() + '\n\nMensagem automática do Agenda SEP.');
+    registrarAcesso_(para, 'Aviso de risco enviado', '');
+  } catch (e) {
+    registrarAcesso_(para, 'FALHA no aviso de risco', String(e && e.message || e).slice(0, 200));
+    throw e; // o Google também avisa o dono quando um gatilho falha
+  }
+}
+
+/** Para o administrador conferir que o aviso chega (execute no editor). */
+function testarAvisoDeRisco() {
+  exigirDono_();
+  enviarAvisoDeRisco_('TESTE: este é um teste do aviso de risco. Nenhuma inscrição nova chegou.');
+  Logger.log('Aviso de teste enviado para ' + (lerConfig_().emailSep || Session.getEffectiveUser().getEmail()));
+}
+
+/** Quantas respostas ainda não importadas marcaram categoria de risco. */
+function contarRiscoPendente_() {
+  var sh = abaRespostas_();
+  if (sh.getLastRow() < 2) return 0;
+  var v = sh.getDataRange().getDisplayValues();
+  var col = v[0].indexOf('O que te traz até aqui?');
+  if (col < 0) return 0;
+  return v.slice(1).filter(function (r) {
+    return CATEGORIAS_RISCO.some(function (c) { return String(r[col]).indexOf(c) >= 0; });
+  }).length;
 }
 
 // =====================================================================
@@ -400,6 +510,32 @@ function exigirDono_() {
   var ativo = String(Session.getActiveUser().getEmail() || '').toLowerCase();
   var dono = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
   if (!ativo || ativo !== dono) throw new Error('Função restrita ao administrador do sistema (execute pelo editor).');
+}
+
+/** O aluno é o único gravador que não é da equipe: o servidor confere o formato de tudo que ele manda. */
+function validarCamposDoAluno_(a) {
+  var out = {};
+  if ('telefone' in a) {
+    var t = String(a.telefone || '');
+    if (t.length > 20 || !/^[0-9()+\-\s]*$/.test(t)) throw new Error('Telefone inválido.');
+    out.telefone = t;
+  }
+  if ('disponibilidade' in a) {
+    var d = a.disponibilidade;
+    if (!Array.isArray(d) || d.length > 20 || !d.every(function (x) { return /^[1-5]-(17|18|19|20)$/.test(String(x)); })) {
+      throw new Error('Disponibilidade inválida.');
+    }
+    out.disponibilidade = d.map(String).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
+  }
+  var cats = {};
+  ler_('categorias').forEach(function (c) { cats[c.id] = true; });
+  ['demandasAtende', 'demandasNaoAtende'].forEach(function (k) {
+    if (!(k in a)) return;
+    var v = a[k];
+    if (!Array.isArray(v) || v.length > 50 || !v.every(function (x) { return cats[String(x)]; })) throw new Error('Demandas inválidas.');
+    out[k] = v.map(String).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
+  });
+  return out;
 }
 
 function exigirSecretaria_(token) {
@@ -469,9 +605,13 @@ function estadoCompleto_() {
 
 function codificar_(k, v) {
   if (v === null || v === undefined) return '';
-  if (CAMPOS_LISTA.indexOf(k) >= 0 || typeof v === 'object') return JSON.stringify(v);
-  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  return String(v);
+  var t;
+  if (CAMPOS_LISTA.indexOf(k) >= 0 || typeof v === 'object') t = JSON.stringify(v);
+  else if (typeof v === 'boolean') t = v ? 'TRUE' : 'FALSE';
+  else t = String(v);
+  // Uma célula do Google Planilhas guarda até 50 mil caracteres; acima disso a gravação falharia pela metade.
+  if (t.length > 45000) throw new Error('Valor grande demais no campo "' + k + '".');
+  return t;
 }
 function decodificar_(k, v) {
   if (v === '' || v === null) return undefined;

@@ -46,7 +46,8 @@ function garantirSessoes(s: State, v: Vinculo) {
   for (let d = v.primeiraData; d <= limite; d = addDays(d, 7)) {
     if (datas.has(d)) continue
     numero++
-    s.sessoes.push({ id: uid(), vinculoId: v.id, data: d, hora: slotHora(v.slot), salaId: v.salaId, numero, status: 'agendada' })
+    // Id previsível: se duas pessoas gerarem a agenda ao mesmo tempo, a mesma sessão cai na mesma linha.
+    s.sessoes.push({ id: `${v.id}-${d}`, vinculoId: v.id, data: d, hora: slotHora(v.slot), salaId: v.salaId, numero, status: 'agendada' })
   }
 }
 /** Encerra o vínculo e retira da agenda as sessões futuras ainda não realizadas. */

@@ -12,6 +12,7 @@ export default function AdminLayout() {
   const nav = useNavigate()
   const con = useConexao()
   const pendentes = con.tipo === 'ok' ? con.pendentes : 0
+  const riscoPendente = con.tipo === 'ok' ? con.riscoPendente : 0
   const podeEditar = u?.papel === 'secretaria'
   useEffect(() => {
     if (!podeEditar) return
@@ -100,6 +101,14 @@ export default function AdminLayout() {
               </>
             )}
           </div>
+          {riscoPendente > 0 && (
+            <div className="aviso crit">
+              <b>
+                {riscoPendente} inscrição(ões) com sinal de risco ainda não importada(s).
+              </b>{' '}
+              Importe agora e avalie o Caso de triagem (POP 9.2). <NavLink to="/admin/importar">Importar inscrições</NavLink>
+            </div>
+          )}
           <Outlet />
         </div>
       </main>

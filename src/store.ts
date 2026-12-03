@@ -53,7 +53,7 @@ const avisar = () => ouvintes.forEach((f) => f())
 export type Conexao =
   | { tipo: 'local' }
   | { tipo: 'carregando' }
-  | { tipo: 'ok'; pendentes: number }
+  | { tipo: 'ok'; pendentes: number; riscoPendente: number }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
   | { tipo: 'login'; aviso?: string }
@@ -65,7 +65,7 @@ const setConexao = (c: Conexao) => {
 }
 
 type Resposta =
-  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number }
+  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number; riscoPendente?: number }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
 
@@ -84,7 +84,7 @@ export async function conectar() {
     if (r.tipo === 'ok') {
       state = r.state
       usuario = r.usuario
-      setConexao({ tipo: 'ok', pendentes: r.pendentes })
+      setConexao({ tipo: 'ok', pendentes: r.pendentes, riscoPendente: r.riscoPendente ?? 0 })
     } else setConexao(r)
   } catch (e) {
     if (String(e instanceof Error ? e.message : e).includes('SEM_IDENTIDADE')) {
@@ -115,6 +115,36 @@ export async function sairDaSessao() {
   }
 }
 
+/**
+ * Pedido de exclusão (LGPD). No painel da equipe o servidor apaga os dados pessoais e o que os
+ * repete (casos, mensagens, nome no histórico); na versão de testes, o mesmo é feito no navegador.
+ */
+export async function excluirDadosPaciente(id: string, confirmacao: string) {
+  if (noServidor) {
+    await chamar('excluirDadosPaciente', { id, confirmacao })
+    await conectar()
+    return
+  }
+  const p = state.pacientes.find((x) => x.id === id)
+  if (!p || p.nome.trim() !== confirmacao.trim()) throw new Error('O nome digitado não confere com o cadastro.')
+  if (state.vinculos.some((v) => v.pacienteId === id && (v.status === 'ativo' || v.status === 'aguardando')))
+    throw new Error('Encerre o atendimento deste paciente antes de excluir os dados.')
+  const nome = p.nome
+  const tel = p.telefone.replace(/\D/g, '')
+  alterar((s) => {
+    const i = s.pacientes.findIndex((x) => x.id === id)
+    s.pacientes[i] = {
+      ...s.pacientes[i], nome: 'Paciente excluído (LGPD)', nascimento: '1900-01-01', telefone: '', email: '', genero: '', renda: '',
+      emergNome: '', emergTel: '', categorias: [], motivo: '', atendPsico: false, acompPsiq: false, diagnostico: null, medicamento: null,
+      encaminhamento: null, disponibilidade: [], responsavel: null, alunoGran: null, foto: null, docs: [], status: 'encerrado',
+    }
+    s.casos = s.casos.filter((c) => c.pacienteId !== id)
+    s.mensagens = s.mensagens.filter((m) => m.nomePara !== nome && (!tel || m.para.replace(/\D/g, '') !== tel))
+    for (const l of s.logs) if (l.alvo === nome) l.alvo = `Paciente ${id} (excluído)`
+    registrarLog(s, 'Excluiu dados pessoais (LGPD)', `Paciente ${id}`)
+  })
+}
+
 /** Primeiro uso: cria o banco com os dados fictícios (só o dono do sistema pode). */
 export async function inicializarBanco() {
   setConexao({ tipo: 'carregando' })
@@ -126,8 +156,8 @@ export async function inicializarBanco() {
   }
 }
 
-export function setPendentes(n: number) {
-  if (conexao.tipo === 'ok') setConexao({ ...conexao, pendentes: n })
+export function setPendentes(n: number, riscoPendente?: number) {
+  if (conexao.tipo === 'ok') setConexao({ ...conexao, pendentes: n, riscoPendente: riscoPendente ?? conexao.riscoPendente })
 }
 
 /** Só o que mudou: registros alterados ou novos e ids removidos, por coleção. */

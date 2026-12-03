@@ -41,7 +41,8 @@ export function definirSessao(t: string | null) {
 export function chamar<T>(fn: string, arg?: unknown): Promise<T> {
   return new Promise((ok, erro) => {
     const r = window.google!.script!.run!.withSuccessHandler((x) => ok((typeof x === 'string' ? JSON.parse(x) : x) as T)).withFailureHandler(erro)
-    const f = r[fn] as (this: Runner, a: string) => void
-    f.call(r, JSON.stringify({ t: sessao, d: arg }))
+    // Porta única do servidor: `api` só aceita as operações listadas em ROTAS (Code.gs).
+    const f = r.api as (this: Runner, fn: string, a: string) => void
+    f.call(r, fn, JSON.stringify({ t: sessao, d: arg }))
   })
 }

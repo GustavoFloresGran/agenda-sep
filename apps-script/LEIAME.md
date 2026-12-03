@@ -60,6 +60,18 @@ Quando o `Code.gs` mudar, cole o arquivo novo no editor e salve. Depois, em **Im
 2. No Google Sites (restrito ao domínio), **Inserir → Incorporar → Por URL** e cole o URL do app da Web.
 3. Compartilhe o site só com a organização. O acesso aos dados continua controlado pelo script, não pelo site.
 
+## Segurança: regras para quem mexer no código
+
+- **Porta única, fechada por padrão.** Toda função sem `_` no fim pode ser chamada pela página por qualquer visitante, porque o portal dos alunos é público. As funções de dados terminam em `_` e só são alcançadas pela função `api`, que aceita apenas o que está em `ROTAS`. Uma função nova de dados nasce com `_` e entra em `ROTAS`. Se alguém esquecer de incluí-la, ela fica inacessível, nunca exposta.
+- **Funções de administração** (`configurar`, `aprovarVersaoDoPainel`, `permitirIncorporarNoSites`, `testarAvisoDeRisco`) só rodam para o dono do script, pelo editor.
+- **Testes:** `npm test` roda o servidor numa simulação do Google, cobrindo permissões, login por código, validação do aluno e exclusão LGPD. Ele roda também antes de cada publicação no GitHub.
+
+## Rotinas
+
+- **Todo mês:** execute **testarAvisoDeRisco** no editor e confirme que o e-mail chegou. Falhas de envio também aparecem na aba `acessos`, como "FALHA no aviso de risco".
+- **Todo semestre:** em Configurações → Usuários, bloqueie os alunos que saíram e revise quem tem "Somente leitura", que vê os dados de saúde.
+- **Pedido de exclusão (LGPD):** com o atendimento encerrado, abra o paciente e clique em **Excluir dados (LGPD)**. Use só depois da confirmação do Jurídico & DPO.
+
 ## Antes de usar com dados reais
 
 - Mover a planilha-banco, a planilha de respostas e o projeto do script para um **Drive Compartilhado** do SEP.
