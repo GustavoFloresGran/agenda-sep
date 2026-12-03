@@ -63,7 +63,7 @@
   var arquivos = {};
   G.DriveApp = {
     createFile: function (n, c) { var id = 'f' + Object.keys(arquivos).length; arquivos[id] = c; return { getId: function () { return id; } }; },
-    getFileById: function (id) { return { setContent: function (c) { arquivos[id] = c; }, getBlob: function () { return { getDataAsString: function () { return arquivos[id]; } }; } }; },
+    getFileById: function (id) { return { setTrashed: function () {}, setContent: function (c) { arquivos[id] = c; }, getBlob: function () { return { getDataAsString: function () { return arquivos[id]; } }; } }; },
   };
   G.MimeType = { HTML: 'text/html' };
   G.__html = '<html>Agenda SEP</html>';

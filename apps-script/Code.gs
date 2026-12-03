@@ -624,7 +624,20 @@ function recriarPlanilhaDeRespostas() {
   var form = FormApp.openById(ID_FORM);
   try { form.removeDestination(); } catch (e) { /* já estava desligado */ }
   var ss = SpreadsheetApp.create('Agenda SEP — Respostas da inscrição (DADOS SENSÍVEIS)');
-  form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+  // O Google às vezes recusa ligar uma planilha recém-criada: espera e tenta de novo.
+  var ligou = false, ultimoErro = null;
+  for (var i = 0; i < 4 && !ligou; i++) {
+    try {
+      if (i) { Utilities.sleep(3000); form = FormApp.openById(ID_FORM); }
+      form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+      ligou = true;
+    } catch (e) { ultimoErro = e; }
+  }
+  if (!ligou) {
+    try { DriveApp.getFileById(ss.getId()).setTrashed(true); } catch (e) { /* sem permissão para limpar */ }
+    throw new Error('O Google não deixou ligar a planilha pelo script (' + (ultimoErro && ultimoErro.message) + '). ' +
+      'Faça pelo próprio formulário: Respostas > Vincular ao Planilhas > Criar uma nova planilha. O sistema passa a usá-la sozinho.');
+  }
   registrarAcesso_(Session.getEffectiveUser().getEmail(), 'Recriou a planilha de respostas', ss.getId());
   Logger.log('Planilha de respostas recriada: ' + ss.getUrl() + '. Mova-a para a pasta do sistema e não a compartilhe.');
 }
