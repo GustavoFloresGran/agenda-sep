@@ -30,6 +30,14 @@ Use, de preferência, a conta institucional do SEP (não uma conta pessoal), por
 - **Formulário:** responda o Forms e vá em **Importar inscrições**. As respostas são lidas direto da planilha. Ao colocar na fila, elas são apagadas da planilha e do próprio Forms.
 - **Registro:** cada abertura e gravação aparece na aba `acessos` da planilha-banco, com o e-mail de quem fez.
 
+## Formulário de cadastro de alunos
+
+1. Cole o `Code.gs` atualizado e execute **criarFormularioAlunos**. Ele cria o formulário "Cadastro de estagiário — SEP Gran" e a planilha de respostas, coloca os dois na pasta do sistema e preenche as listas de supervisores e demandas a partir do banco.
+2. O registro de execução mostra o link para enviar aos alunos.
+3. O aluno responde logado na conta `@faculdadegran.edu.br`. O e-mail vem da conta, sem digitação.
+4. Em **Cadastros de alunos**, a Secretária vê cada resposta já conferida pelo servidor e aprova ou recusa. Ao aprovar, o aluno e o acesso dele ao portal de estágio são criados. Aprovada ou recusada, a resposta sai da planilha e do formulário.
+5. Quando mudar a lista de supervisores ou de categorias, execute **atualizarFormularioAlunos**.
+
 ## Dois links: equipe e alunos
 
 Os e-mails dos alunos (`@faculdadegran.edu.br`) são de outra organização do Google, que não informa ao script qual conta está acessando. Por isso há duas implantações **do mesmo projeto**:

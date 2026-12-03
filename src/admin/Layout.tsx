@@ -14,6 +14,7 @@ export default function AdminLayout() {
   const pendentes = con.tipo === 'ok' ? con.pendentes : 0
   const riscoPendente = con.tipo === 'ok' ? con.riscoPendente : 0
   const avisoRespostas = con.tipo === 'ok' ? con.avisoRespostas : ''
+  const cadastrosAlunos = con.tipo === 'ok' ? con.cadastrosAlunos : 0
   const podeEditar = u?.papel === 'secretaria'
   useEffect(() => {
     if (!podeEditar) return
@@ -35,9 +36,10 @@ export default function AdminLayout() {
     ['/admin/casos', 'Casos', casos || undefined],
     ['/admin/mensagens', 'Mensagens', msgs || undefined],
   ]
-  const cad: [string, string][] = [
+  const cad: [string, string, number?][] = [
     ['/admin/pacientes', 'Pacientes'],
     ['/admin/alunos', 'Alunos'],
+    ['/admin/cadastros-alunos', 'Cadastros de alunos', cadastrosAlunos || undefined],
     ['/admin/supervisores', 'Supervisores'],
     ['/admin/configuracoes', 'Configurações'],
     ['/admin/log', 'Log de acesso'],
@@ -62,9 +64,10 @@ export default function AdminLayout() {
             </NavLink>
           ))}
           <div className="nav-sep" />
-          {cad.map(([to, t]) => (
+          {cad.map(([to, t, n]) => (
             <NavLink key={to} to={to}>
               {t}
+              {n ? <span className="count">{n}</span> : null}
             </NavLink>
           ))}
           <div className="nav-sep" />

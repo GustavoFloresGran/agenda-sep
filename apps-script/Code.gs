@@ -121,6 +121,9 @@ var ROTAS = {
   respostasNovas: function (j) { return respostasNovas_(j); },
   removerRespostas: function (j) { return removerRespostas_(j); },
   excluirDadosPaciente: function (j) { return excluirDadosPaciente_(j); },
+  cadastrosAlunos: function (j) { return cadastrosAlunos_(j); },
+  aprovarCadastroAluno: function (j) { return decidirCadastroAluno_(j, true); },
+  recusarCadastroAluno: function (j) { return decidirCadastroAluno_(j, false); },
   pedirCodigo: function (j) { return pedirCodigo_(j); },
   confirmarCodigo: function (j) { return confirmarCodigo_(j); },
   sair: function (j) { return sair_(j); },
@@ -148,7 +151,14 @@ function carregar_(json) {
   if (u.papel === 'aluno') st = filtrarParaAluno_(st, u.alunoId, u);
   registrarAcesso_(q.email, 'Abriu o painel', u.papel);
   var resp = u.papel === 'secretaria' ? situacaoRespostas_() : { pendentes: 0, riscoPendente: 0, problema: '' };
-  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: resp.pendentes, riscoPendente: resp.riscoPendente, avisoRespostas: resp.problema });
+  var cadastros = 0;
+  if (u.papel === 'secretaria') {
+    try {
+      var fa = PROPS.getProperty('FORM_ALUNOS_ID');
+      if (fa) cadastros = Math.max(0, abaDoFormulario_(fa, 'SEM_PLANILHA_ALUNOS').getLastRow() - 1);
+    } catch (e) { cadastros = 0; }
+  }
+  return JSON.stringify({ tipo: 'ok', usuario: u, state: st, pendentes: resp.pendentes, riscoPendente: resp.riscoPendente, avisoRespostas: resp.problema, cadastrosAlunos: cadastros });
 }
 
 /** Primeiro uso: grava o estado inicial (dados fictícios). Só o dono do script, e só com o banco vazio. */
@@ -227,7 +237,7 @@ function removerRespostas_(json) {
     for (var i = v.length - 1; i >= 1; i--) {
       var id = v[i][0] + '|' + String(v[i][cTel]).replace(/\D/g, '');
       if (ids[id]) {
-        horarios[lerCarimbo_(v[i][0])] = String(v[i][cTel]).replace(/\D/g, '');
+        horarios[lerCarimbo_(v[i][0], sh.getParent().getSpreadsheetTimeZone())] = String(v[i][cTel]).replace(/\D/g, '');
         sh.deleteRow(i + 1);
         apagadas++;
       }
@@ -289,6 +299,214 @@ function excluirDadosPaciente_(json) {
   });
   registrarAcesso_(q.email, 'Excluiu dados pessoais de paciente (LGPD)', id + ' · ' + r.casos + ' caso(s), ' + r.mensagens + ' mensagem(ns), ' + r.historico + ' linha(s) do histórico');
   return JSON.stringify(r);
+}
+
+// =====================================================================
+// Cadastro de alunos pelo Google Forms
+//
+// O aluno responde logado na conta da faculdade (o Google entrega o e-mail verificado).
+// Nada vira acesso sozinho: a Secretária vê a lista conferida pelo SERVIDOR e aprova ou
+// recusa cada linha. Aprovar cria o aluno e o acesso dele ao portal de estágio.
+// =====================================================================
+
+var DOMINIO_ALUNOS = 'faculdadegran.edu.br';
+var TA = {
+  nome: 'Nome completo',
+  telefone: 'Telefone com WhatsApp',
+  periodo: 'Período',
+  supervisor: 'Supervisor(a)',
+  horarios: 'Quando você pode atender?',
+  atende: 'Demandas que você atende',
+  naoAtende: 'Demandas que você NÃO atende',
+  ciencia: 'Ciência do POP e das normas de vestimenta',
+};
+var DIAS_FORM = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'];
+
+/** Categorias que o aluno pode escolher: as que têm abordagem (fora as de risco e "Outro"). */
+function categoriasDoAluno_() {
+  return ler_('categorias').filter(function (c) { return !c.triagem && (c.abordagens || []).length; });
+}
+
+/** Cria o formulário de cadastro de alunos, a planilha de respostas, e guarda os dois na pasta do sistema. */
+function criarFormularioAlunos() {
+  exigirDono_();
+  if (PROPS.getProperty('FORM_ALUNOS_ID')) throw new Error('O formulário de alunos já existe. Para atualizar a lista de supervisores, execute atualizarFormularioAlunos.');
+  var form = FormApp.create('Cadastro de estagiário — SEP Gran');
+  form.setDescription('Cadastro dos estagiários do Serviço-Escola de Psicologia (9º e 10º período).\n\n' +
+    'Entre com a sua conta @' + DOMINIO_ALUNOS + ': é por ela que você vai acessar o portal de estágio. ' +
+    'Depois de enviar, a secretaria confere e libera o seu acesso.');
+  try {
+    form.setEmailCollectionType(FormApp.EmailCollectionType.VERIFIED); // e-mail da conta Google, sem digitação
+  } catch (e) {
+    form.setCollectEmail(true);
+  }
+  form.setPublishingSummary(false);
+  form.setAllowResponseEdits(false);
+  form.setShowLinkToRespondAgain(false);
+  try { form.setRequireLogin(false); } catch (e) { /* conta pessoal: não se aplica */ }
+  form.setConfirmationMessage('Cadastro recebido. A secretaria do SEP vai conferir e liberar o seu acesso ao portal de estágio. Você recebe o código de entrada no seu e-mail institucional quando acessar o portal.');
+  var tel = FormApp.createTextValidation().setHelpText('Com DDD, só números. Ex.: 41 99999-9999').requireTextMatchesPattern('^[0-9()+\\-\\s]{10,20}$').build();
+  form.addTextItem().setTitle(TA.nome).setRequired(true);
+  form.addTextItem().setTitle(TA.telefone).setValidation(tel).setRequired(true);
+  form.addMultipleChoiceItem().setTitle(TA.periodo).setChoiceValues(['9º período', '10º período']).setRequired(true);
+  form.addListItem().setTitle(TA.supervisor).setHelpText('Quem supervisiona o seu estágio. A sua abordagem é a do(a) supervisor(a).').setChoiceValues(['(atualizando)']).setRequired(true);
+  form.addPageBreakItem().setTitle('Disponibilidade');
+  form.addCheckboxGridItem().setTitle(TA.horarios).setHelpText('Marque todos os horários em que você pode atender (sessões de até 50 minutos).')
+    .setRows(DIAS_FORM).setColumns(['17h', '18h', '19h', '20h']);
+  form.addPageBreakItem().setTitle('Demandas');
+  form.addCheckboxItem().setTitle(TA.atende).setChoiceValues(['(atualizando)']).setRequired(true);
+  form.addCheckboxItem().setTitle(TA.naoAtende).setHelpText('Opcional. Pacientes com estas demandas não serão encaminhados a você.').setChoiceValues(['(atualizando)']);
+  form.addPageBreakItem().setTitle('Ciência');
+  form.addCheckboxItem().setTitle(TA.ciencia).setChoiceValues(['Li e concordo com o POP do Serviço-Escola e com as normas de vestimenta.']).setRequired(true);
+  var ss = SpreadsheetApp.create('Agenda SEP — Cadastros de alunos (respostas)');
+  form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+  PROPS.setProperty('FORM_ALUNOS_ID', form.getId());
+  try {
+    var pasta = DriveApp.getFileById(banco_().getId()).getParents().next();
+    DriveApp.getFileById(form.getId()).moveTo(pasta);
+    DriveApp.getFileById(ss.getId()).moveTo(pasta);
+  } catch (e) { Logger.log('Mova o formulário e a planilha para a pasta do sistema: ' + e); }
+  atualizarFormularioAlunos();
+  registrarAcesso_(Session.getEffectiveUser().getEmail(), 'Criou o formulário de cadastro de alunos', form.getId());
+  Logger.log('Link para os alunos: ' + form.getPublishedUrl());
+  Logger.log('Edição: ' + form.getEditUrl());
+}
+
+/** Atualiza as listas do formulário (supervisores ativos e categorias) com o que está no sistema. */
+function atualizarFormularioAlunos() {
+  exigirDono_();
+  var id = PROPS.getProperty('FORM_ALUNOS_ID');
+  if (!id) throw new Error('Crie o formulário primeiro (criarFormularioAlunos).');
+  var form = FormApp.openById(id);
+  var sup = ler_('supervisores').filter(function (x) { return x.ativo !== false; }).map(function (x) { return x.nome; });
+  var cats = categoriasDoAluno_().map(function (c) { return c.nome; });
+  if (!sup.length) throw new Error('Cadastre ao menos um supervisor ativo no sistema.');
+  form.getItems().forEach(function (it) {
+    var t = it.getTitle();
+    if (t === TA.supervisor) it.asListItem().setChoiceValues(sup);
+    if (t === TA.atende) it.asCheckboxItem().setChoiceValues(cats);
+    if (t === TA.naoAtende) it.asCheckboxItem().setChoiceValues(cats);
+  });
+  Logger.log('Formulário atualizado: ' + sup.length + ' supervisor(es), ' + cats.length + ' categoria(s).');
+}
+
+/** Lê e confere no servidor cada resposta do formulário de alunos. */
+function lerCadastrosAlunos_() {
+  var id = PROPS.getProperty('FORM_ALUNOS_ID');
+  if (!id) return { existe: false, linhas: [] };
+  var sh = abaDoFormulario_(id, 'SEM_PLANILHA_ALUNOS');
+  if (sh.getLastRow() < 2) return { existe: true, linhas: [], link: FormApp.openById(id).getPublishedUrl() };
+  var v = sh.getDataRange().getDisplayValues();
+  var cab = v[0].map(function (h) { return String(h).trim(); });
+  var col = function (t) { return cab.indexOf(t); };
+  var cEmail = cab.findIndex(function (h, i) { return i > 0 && /e-?mail/i.test(h) && h !== TA.telefone; });
+  var supervisores = ler_('supervisores').filter(function (x) { return x.ativo !== false; });
+  var cats = categoriasDoAluno_().sort(function (a, b) { return b.nome.length - a.nome.length; });
+  var usuarios = ler_('usuarios');
+  var vistos = {};
+  var lerCats = function (texto) {
+    var resto = String(texto || ''), ids = [];
+    cats.forEach(function (c) { if (resto.indexOf(c.nome) >= 0) { ids.push(c.id); resto = resto.replace(c.nome, ''); } });
+    return { ids: ids, sobra: resto.replace(/[,;\s]/g, '') };
+  };
+  var linhas = v.slice(1).map(function (r, k) {
+    var val = function (t) { var i = col(t); return i >= 0 ? String(r[i] || '').trim() : ''; };
+    var erros = [], avisos = [];
+    var email = String(cEmail >= 0 ? r[cEmail] : '').trim().toLowerCase();
+    var nome = val(TA.nome).slice(0, 120);
+    var telefone = val(TA.telefone);
+    if (!nome) erros.push('Sem nome');
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) erros.push('Sem e-mail da conta Google');
+    else if (email.split('@')[1] !== DOMINIO_ALUNOS) erros.push('E-mail fora do domínio @' + DOMINIO_ALUNOS + ' (respondeu com outra conta)');
+    if (usuarios.some(function (u) { return String(u.email || '').toLowerCase() === email; })) erros.push('Este e-mail já tem acesso cadastrado');
+    if (vistos[email]) avisos.push('Mais de uma resposta deste e-mail: use a mais recente e recuse as outras');
+    vistos[email] = true;
+    var dig = telefone.replace(/\D/g, '');
+    if (dig.length < 10 || dig.length > 13) erros.push('Telefone inválido');
+    var per = val(TA.periodo).indexOf('10') === 0 ? 10 : val(TA.periodo).indexOf('9') === 0 ? 9 : 0;
+    if (!per) erros.push('Período não informado');
+    var sup = supervisores.filter(function (x) { return x.nome === val(TA.supervisor); })[0];
+    if (!sup) erros.push('Supervisor(a) não encontrado(a) entre os ativos');
+    var disp = [];
+    DIAS_FORM.forEach(function (d, i) {
+      var c = col(TA.horarios + ' [' + d + ']');
+      if (c < 0) return;
+      (String(r[c] || '').match(/(\d{1,2})\s*h/g) || []).forEach(function (h) {
+        var hora = parseInt(h, 10);
+        if (hora >= 17 && hora <= 20) disp.push((i + 1) + '-' + hora);
+      });
+    });
+    if (!disp.length) avisos.push('Não marcou horários');
+    var at = lerCats(val(TA.atende)), nao = lerCats(val(TA.naoAtende));
+    if (!at.ids.length) erros.push('Nenhuma demanda que atende');
+    if (at.sobra || nao.sobra) avisos.push('Alguma demanda não foi reconhecida (lista do formulário desatualizada?)');
+    var conflito = at.ids.filter(function (x) { return nao.ids.indexOf(x) >= 0; });
+    if (conflito.length) avisos.push(conflito.length + ' demanda(s) marcada(s) nas duas listas: ficam como "não atende"');
+    if (!val(TA.ciencia)) erros.push('Sem ciência do POP');
+    return {
+      id: r[0] + '|' + email,
+      linha: k + 2,
+      enviadoEm: r[0],
+      erros: erros,
+      avisos: avisos,
+      aluno: erros.length ? null : {
+        nome: nome, email: email, telefone: telefone, periodo: per, supervisorId: sup.id, supervisorNome: sup.nome,
+        abordagemId: (sup.abordagens || [])[0] || '', disponibilidade: disp,
+        demandasAtende: at.ids.filter(function (x) { return conflito.indexOf(x) < 0; }), demandasNaoAtende: nao.ids,
+      },
+    };
+  });
+  return { existe: true, linhas: linhas, link: FormApp.openById(id).getPublishedUrl() };
+}
+
+function cadastrosAlunos_(json) {
+  exigirSecretaria_(env_(json).t);
+  return JSON.stringify(lerCadastrosAlunos_());
+}
+
+/** Aprovar: cria o aluno e o acesso a partir da resposta conferida no servidor. Recusar: só apaga a resposta. */
+function decidirCadastroAluno_(json, aprovar) {
+  var e = env_(json);
+  var q = exigirSecretaria_(e.t);
+  var id = String((e.d || {}).id || '');
+  var r = comTrava_(function () {
+    var item = lerCadastrosAlunos_().linhas.filter(function (l) { return l.id === id; })[0];
+    if (!item) throw new Error('Resposta não encontrada. Atualize a lista.');
+    var nome = item.aluno ? item.aluno.nome : '';
+    if (aprovar) {
+      if (!item.aluno) throw new Error('Esta resposta tem erros e não pode ser aprovada: ' + item.erros.join('; ') + '.');
+      var a = item.aluno;
+      var alunoId = 'al-' + Utilities.getUuid().slice(0, 8);
+      var agora = new Date().toISOString();
+      gravarColecao_('alunos', [{
+        id: alunoId, nome: a.nome, email: a.email, telefone: a.telefone, periodo: a.periodo, supervisorId: a.supervisorId,
+        abordagemId: a.abordagemId, disponibilidade: a.disponibilidade, demandasAtende: a.demandasAtende,
+        demandasNaoAtende: a.demandasNaoAtende, status: 'ativo',
+        docs: [{ tipo: 'Termo de compromisso de estágio', status: 'pendente' },
+          { tipo: 'Ciência do POP e das normas de vestimenta', status: 'entregue', por: 'Formulário de cadastro', em: agora }],
+      }], []);
+      gravarColecao_('usuarios', [{ id: 'us-' + alunoId, nome: a.nome, email: a.email, papel: 'aluno', alunoId: alunoId, ativo: true }], []);
+      gravarColecao_('logs', [{ id: 'lg-' + Utilities.getUuid().slice(0, 8), em: agora, usuario: q.usuario.nome, acao: 'Aprovou cadastro de aluno e criou acesso', alvo: a.nome }], []);
+    }
+    var sh = abaDoFormulario_(PROPS.getProperty('FORM_ALUNOS_ID'), 'SEM_PLANILHA_ALUNOS');
+    apagarRespostaDoFormulario_(PROPS.getProperty('FORM_ALUNOS_ID'), item.enviadoEm, sh.getParent().getSpreadsheetTimeZone(), function (resp) {
+      return String(resp.getRespondentEmail ? resp.getRespondentEmail() : '').toLowerCase() === id.split('|')[1];
+    });
+    var v = sh.getDataRange().getDisplayValues();
+    for (var i = v.length - 1; i >= 1; i--) if (i + 1 === item.linha && v[i][0] === item.enviadoEm) sh.deleteRow(i + 1);
+    return nome;
+  });
+  registrarAcesso_(q.email, aprovar ? 'Aprovou cadastro de aluno' : 'Recusou cadastro de aluno', id.split('|')[1] || '');
+  return JSON.stringify({ ok: true, nome: r });
+}
+
+/** Apaga do próprio Forms a resposta com aquele carimbo (o Forms guarda uma cópia própria). */
+function apagarRespostaDoFormulario_(formId, carimbo, fuso, confere) {
+  var seg = lerCarimbo_(carimbo, fuso);
+  var form = FormApp.openById(formId);
+  form.getResponses().forEach(function (resp) {
+    if (Math.floor(resp.getTimestamp().getTime() / 1000) === seg && confere(resp)) form.deleteResponse(resp.getId());
+  });
 }
 
 // =====================================================================
@@ -589,14 +807,18 @@ function aba_(nome) {
  * se ela for trocada ou recriada, o sistema acompanha.
  */
 function abaRespostas_() {
-  var form = FormApp.openById(ID_FORM);
+  return abaDoFormulario_(ID_FORM, 'SEM_PLANILHA_RESPOSTAS');
+}
+
+function abaDoFormulario_(formId, erroSemPlanilha) {
+  var form = FormApp.openById(formId);
   var ss = null;
   try {
     ss = SpreadsheetApp.openById(form.getDestinationId());
   } catch (e) {
     ss = null;
   }
-  if (!ss) throw new Error('SEM_PLANILHA_RESPOSTAS');
+  if (!ss) throw new Error(erroSemPlanilha);
   var url = form.getPublishedUrl().replace(/\/viewform.*$/, '');
   var aba = ss.getSheets().filter(function (sh) {
     try { return String(sh.getFormUrl() || '').indexOf(url) === 0; } catch (e) { return false; }
@@ -740,10 +962,10 @@ function registrarAcesso_(email, acao, detalhe) {
 }
 
 /** "02/12/2026 15:10:43" (como aparece na planilha) -> segundos desde 1970. */
-function lerCarimbo_(t) {
+function lerCarimbo_(t, fuso) {
   var m = String(t).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})/);
   if (!m) return -1;
-  var tz = abaRespostas_().getParent().getSpreadsheetTimeZone();
+  var tz = fuso || Session.getScriptTimeZone() || 'America/Sao_Paulo';
   var iso = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) + 'T' + ('0' + m[4]).slice(-2) + ':' + m[5] + ':' + m[6];
   return Math.floor(Utilities.parseDate(iso, tz, "yyyy-MM-dd'T'HH:mm:ss").getTime() / 1000);
 }

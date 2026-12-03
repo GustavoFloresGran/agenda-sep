@@ -53,7 +53,7 @@ const avisar = () => ouvintes.forEach((f) => f())
 export type Conexao =
   | { tipo: 'local' }
   | { tipo: 'carregando' }
-  | { tipo: 'ok'; pendentes: number; riscoPendente: number; avisoRespostas: string }
+  | { tipo: 'ok'; pendentes: number; riscoPendente: number; avisoRespostas: string; cadastrosAlunos: number }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
   | { tipo: 'login'; aviso?: string }
@@ -65,7 +65,7 @@ const setConexao = (c: Conexao) => {
 }
 
 type Resposta =
-  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number; riscoPendente?: number; avisoRespostas?: string }
+  | { tipo: 'ok'; usuario: Usuario; state: State; pendentes: number; riscoPendente?: number; avisoRespostas?: string; cadastrosAlunos?: number }
   | { tipo: 'vazio'; dono: boolean; email: string }
   | { tipo: 'semAcesso'; email: string }
 
@@ -86,7 +86,7 @@ export async function conectar() {
     if (r.tipo === 'ok') {
       state = r.state
       usuario = r.usuario
-      setConexao({ tipo: 'ok', pendentes: r.pendentes, riscoPendente: r.riscoPendente ?? 0, avisoRespostas: r.avisoRespostas ?? '' })
+      setConexao({ tipo: 'ok', pendentes: r.pendentes, riscoPendente: r.riscoPendente ?? 0, avisoRespostas: r.avisoRespostas ?? '', cadastrosAlunos: r.cadastrosAlunos ?? 0 })
     } else setConexao(r)
   } catch (e) {
     if (String(e instanceof Error ? e.message : e).includes('SEM_IDENTIDADE')) {

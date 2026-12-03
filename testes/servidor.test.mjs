@@ -184,6 +184,87 @@ teste('planilha de respostas apagada: o painel abre com aviso, e o dono recria',
   assert.equal(g.api('carregar', null).avisoRespostas, '')
 })
 
+function comFormularioAlunos(g, linhas) {
+  g.run("PROPS.setProperty('FORM_ALUNOS_ID', 'fa')")
+  g.ctx.__fstate.fa = { destino: 'cad', respostas: [] }
+  const sh = g.ctx.SpreadsheetApp.openById('cad').getSheets()[0]
+  sh.maxC = 40
+  const cab = ['Carimbo de data/hora', 'Endereço de e-mail', 'Nome completo', 'Telefone com WhatsApp', 'Período', 'Supervisor(a)',
+    'Quando você pode atender? [Segunda]', 'Quando você pode atender? [Terça]', 'Quando você pode atender? [Quarta]', 'Quando você pode atender? [Quinta]', 'Quando você pode atender? [Sexta]',
+    'Demandas que você atende', 'Demandas que você NÃO atende', 'Ciência do POP e das normas de vestimenta']
+  sh.rows = [cab, ...linhas]
+  return sh
+}
+const SUP = ESTADO.supervisores[0].nome
+const CAT1 = ESTADO.categorias.find((c) => c.id === 'c01').nome
+const CAT2 = ESTADO.categorias.find((c) => c.id === 'c05').nome
+const CIENCIA = 'Li e concordo com o POP do Serviço-Escola e com as normas de vestimenta.'
+const boa = (email, quando = '03/12/2026 10:00:00') => [quando, email, 'Joana Exemplo Estagiária', '41 90000-7777', '10º período', SUP, '17h, 18h', '', '19h', '', '', `${CAT1}, ${CAT2}`, '', CIENCIA]
+
+teste('cadastro de aluno: servidor confere cada resposta', () => {
+  const g = novoGoogle()
+  comFormularioAlunos(g, [
+    boa('joana@faculdadegran.edu.br'),
+    boa('joana@gmail.com', '03/12/2026 10:05:00'),
+    ['03/12/2026 10:06:00', 'x@faculdadegran.edu.br', '', '123', '', 'Ninguém', '', '', '', '', '', '', '', ''],
+  ])
+  const r = g.api('cadastrosAlunos', null)
+  assert.equal(r.linhas.length, 3)
+  const [ok, fora, ruim] = r.linhas
+  assert.equal(ok.erros.length, 0)
+  assert.deepEqual(ok.aluno.disponibilidade, ['1-17', '1-18', '3-19'])
+  assert.deepEqual(ok.aluno.demandasAtende, ['c01', 'c05'])
+  assert.equal(ok.aluno.periodo, 10)
+  assert.ok(fora.erros.some((e) => e.includes('domínio')))
+  assert.ok(ruim.erros.length >= 4)
+  assert.equal(g.api('carregar', null).cadastrosAlunos, 3)
+})
+
+teste('cadastro de aluno: só a Secretária vê e decide; aprovado vira aluno com acesso', () => {
+  const g = novoGoogle()
+  comFormularioAlunos(g, [boa('joana@faculdadegran.edu.br'), ['03/12/2026 10:06:00', 'x@faculdadegran.edu.br', '', '', '', '', '', '', '', '', '', '', '', '']])
+  const token = alunoComCodigo(g)
+  falha(() => g.api('cadastrosAlunos', token), 'Secretária')
+  falha(() => g.api('aprovarCadastroAluno', token, { id: 'x' }), 'Secretária')
+  g.como('')
+  falha(() => g.api('cadastrosAlunos', null), 'SEM_IDENTIDADE')
+  g.como(DONO)
+  const [ok, ruim] = g.api('cadastrosAlunos', null).linhas
+  falha(() => g.api('aprovarCadastroAluno', null, { id: ruim.id }), 'erros')
+  g.api('aprovarCadastroAluno', null, { id: ok.id })
+  const st = g.api('carregar', null).state
+  const al = st.alunos.find((a) => a.email === 'joana@faculdadegran.edu.br')
+  assert.ok(al)
+  assert.equal(al.supervisorId, ESTADO.supervisores[0].id)
+  assert.equal(al.docs.find((d) => d.tipo.startsWith('Ciência')).status, 'entregue')
+  assert.ok(st.usuarios.some((u) => u.alunoId === al.id && u.papel === 'aluno'))
+  // a linha aprovada saiu; a com erro continua até ser recusada
+  let resto = g.api('cadastrosAlunos', null).linhas
+  assert.equal(resto.length, 1)
+  g.api('recusarCadastroAluno', null, { id: resto[0].id })
+  assert.equal(g.api('cadastrosAlunos', null).linhas.length, 0)
+  // e o novo aluno entra no portal de estágio por código
+  g.como('')
+  g.api('pedirCodigo', null, { email: 'joana@faculdadegran.edu.br' })
+  assert.equal(g.ctx.__emails.at(-1)[0], 'joana@faculdadegran.edu.br')
+})
+
+teste('cadastro de aluno: e-mail que já tem acesso não é aprovado de novo', () => {
+  const g = novoGoogle()
+  const email = ESTADO.usuarios.find((u) => u.papel === 'aluno').email
+  comFormularioAlunos(g, [boa(email)])
+  const [l] = g.api('cadastrosAlunos', null).linhas
+  assert.ok(l.erros.some((e) => e.includes('já tem acesso')) || l.erros.some((e) => e.includes('domínio')))
+  falha(() => g.api('aprovarCadastroAluno', null, { id: l.id }), 'erros')
+})
+
+teste('criar e atualizar o formulário de alunos: só o dono', () => {
+  const g = novoGoogle()
+  g.como('')
+  falha(() => g.run('criarFormularioAlunos()'), 'restrita')
+  falha(() => g.run('atualizarFormularioAlunos()'), 'restrita')
+})
+
 teste('valor gigante é recusado antes de corromper a planilha', () => {
   const g = novoGoogle()
   const p = g.api('carregar', null).state.pacientes[0]

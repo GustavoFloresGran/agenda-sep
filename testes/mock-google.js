@@ -58,6 +58,7 @@
   G.Session = {
     getActiveUser: function () { return { getEmail: function () { return G.__usuarioAtivo; } }; },
     getEffectiveUser: function () { return { getEmail: function () { return G.__dono; } }; },
+    getScriptTimeZone: function () { return 'America/Sao_Paulo'; },
   };
   G.LockService = { getScriptLock: function () { return { waitLock: function () {}, releaseLock: function () {} }; } };
   var arquivos = {};
@@ -84,7 +85,26 @@
   G.__falharEmail = false;
   G.MailApp = { getRemainingDailyQuota: function () { return 100; }, sendEmail: function (a, b, c) { if (G.__falharEmail) throw new Error('falha simulada'); G.__emails.push([a, b, c]); } };
   G.__formResponses = [];
-  G.FormApp = { DestinationType: { SPREADSHEET: 1 }, openById: function () { return { getDestinationId: function () { return G.__destino; }, getPublishedUrl: function () { return 'https://docs.google.com/forms/d/e/X/viewform'; }, removeDestination: function () { G.__destino = null; }, setDestination: function (t, id) { G.__destino = id; }, getResponses: function () { return G.__formResponses; }, deleteResponse: function (id) { G.__formResponses = G.__formResponses.filter(function (r) { return r.getId() !== id; }); } }; } };
+  G.__fstate = {};
+  G.FormApp = {
+    DestinationType: { SPREADSHEET: 1 },
+    EmailCollectionType: { VERIFIED: 1 },
+    openById: function (id) {
+      var st = G.__fstate[id];
+      return {
+        getId: function () { return id; },
+        getDestinationId: function () { return st ? st.destino : G.__destino; },
+        getPublishedUrl: function () { return 'https://docs.google.com/forms/d/e/' + id + '/viewform'; },
+        removeDestination: function () { if (st) st.destino = null; else G.__destino = null; },
+        setDestination: function (t, d) { if (st) st.destino = d; else G.__destino = d; },
+        getResponses: function () { return st ? st.respostas : G.__formResponses; },
+        deleteResponse: function (rid) {
+          if (st) st.respostas = st.respostas.filter(function (r) { return r.getId() !== rid; });
+          else G.__formResponses = G.__formResponses.filter(function (r) { return r.getId() !== rid; });
+        },
+      };
+    },
+  };
   var cache = {};
   G.CacheService = { getScriptCache: function () { return { get: function (k) { return k in cache ? cache[k] : null; }, put: function (k, v) { cache[k] = String(v); }, remove: function (k) { delete cache[k]; } }; } };
   G.__cache = cache;
